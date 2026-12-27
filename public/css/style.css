@@ -109,7 +109,26 @@ input[type="checkbox"] { width: auto; accent-color: var(--red); transform: scale
 .hero-card .stat { display: flex; justify-content: space-between; align-items: center; padding: .9rem 0; border-bottom: 1px dashed var(--border); }
 .hero-card .stat:last-child { border: 0; }
 .hero-card .stat b { font-size: 1.6rem; color: var(--red-2); }
-@media (max-width: 860px) { .hero .container { grid-template-columns: 1fr; } .hero { padding: 60px 0; } }
+
+/* Founder card (hero) */
+.founder-card { margin: 0; position: relative; justify-self: center; width: min(400px, 100%); }
+.founder-card::before { content: ''; position: absolute; inset: -14px -14px 40px 14px; border: 2px solid rgba(225,29,46,.55); border-radius: 22px; transform: rotate(3deg); z-index: 0; }
+.founder-card::after { content: ''; position: absolute; width: 70%; height: 60%; left: 15%; top: 15%; background: radial-gradient(circle, rgba(225,29,46,.45), transparent 70%); filter: blur(40px); z-index: 0; }
+.founder-frame { position: relative; z-index: 1; border-radius: 20px; overflow: hidden; border: 1px solid var(--border); box-shadow: 0 30px 60px -20px rgba(0,0,0,.8), 0 0 0 1px rgba(225,29,46,.25); aspect-ratio: 4 / 5; }
+.founder-frame img { width: 100%; height: 100%; object-fit: cover; display: block; filter: saturate(.95) contrast(1.05); transition: transform .6s ease; }
+.founder-card:hover .founder-frame img { transform: scale(1.04); }
+.founder-frame::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 45%, rgba(10,10,12,.55) 70%, rgba(10,10,12,.95) 100%); pointer-events: none; }
+.founder-badge { position: absolute; top: 14px; left: 14px; z-index: 2; display: inline-flex; align-items: center; gap: .45rem; padding: .35rem .75rem .35rem .4rem; border-radius: 999px; background: rgba(10,10,12,.65); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.12); font-size: .78rem; font-weight: 600; letter-spacing: .02em; }
+.founder-badge .logo-mark { width: 24px; height: 24px; font-size: .85rem; border-radius: 7px; }
+.founder-caption { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 1.3rem 1.4rem; display: flex; flex-direction: column; gap: .15rem; }
+.founder-role { color: var(--red-2); font-weight: 700; text-transform: uppercase; letter-spacing: .16em; font-size: .75rem; }
+.founder-org { font-size: 1.6rem; font-weight: 800; letter-spacing: -.01em; }
+.founder-stats { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, 1fr); margin: -1px 18px 0; background: linear-gradient(160deg, var(--surface-2), var(--surface)); border: 1px solid var(--border); border-top: 2px solid var(--red); border-radius: 0 0 14px 14px; }
+.founder-stats div { text-align: center; padding: .75rem .4rem; display: flex; flex-direction: column; }
+.founder-stats div + div { border-left: 1px dashed var(--border); }
+.founder-stats b { font-size: 1.15rem; color: var(--text); }
+.founder-stats span { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+@media (max-width: 860px) { .hero .container { grid-template-columns: 1fr; } .hero { padding: 60px 0; } .founder-card { margin-top: 1.5rem; } }
 
 /* ---------- Sections ---------- */
 section.block { padding: 80px 0; }
