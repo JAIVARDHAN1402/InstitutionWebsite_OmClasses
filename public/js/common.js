@@ -37,17 +37,37 @@ function requireLogin(role) {
   return u;
 }
 
+// Loading feedback: a thin bar at the top of the page while any request is
+// running, and the button that started the request shows a spinner and
+// ignores extra clicks until the answer comes back.
+let pendingRequests = 0;
+function setLoading(delta) {
+  pendingRequests = Math.max(0, pendingRequests + delta);
+  let bar = document.getElementById('loadBar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'loadBar'; document.body.appendChild(bar); }
+  bar.classList.toggle('on', pendingRequests > 0);
+}
+
 async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch('/api' + path, {
-    method,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('om_token') },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let data = {};
-  try { data = await res.json(); } catch { /* empty body */ }
-  if (res.status === 401 || data.code === 'PASSWORD_CHANGE_REQUIRED') { logout(); throw new Error('Please log in again.'); }
-  if (!res.ok) throw new Error(data.error || 'Request failed.');
-  return data;
+  const active = document.activeElement;
+  const btn = active && active.tagName === 'BUTTON' && !active.disabled ? active : null;
+  if (btn) { btn.disabled = true; btn.classList.add('busy'); }
+  setLoading(1);
+  try {
+    const res = await fetch('/api' + path, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('om_token') },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* empty body */ }
+    if (res.status === 401 || data.code === 'PASSWORD_CHANGE_REQUIRED') { logout(); throw new Error('Please log in again.'); }
+    if (!res.ok) throw new Error(data.error || 'Request failed.');
+    return data;
+  } finally {
+    setLoading(-1);
+    if (btn) { btn.disabled = false; btn.classList.remove('busy'); }
+  }
 }
 
 function toast(message, type = 'success') {
@@ -80,13 +100,13 @@ function modal({ title, body, submitText = 'Save', onSubmit, onClose, wide = fal
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!onSubmit) return close();
-    const btn = $('button[type=submit]', form); if (btn) btn.disabled = true;
+    const btn = $('button[type=submit]', form); if (btn) { btn.disabled = true; btn.classList.add('busy'); }
     try {
       const keep = await onSubmit(form);
       if (keep !== false) close();
     } catch (err) {
       $('.modal-msg', el).innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
-    } finally { if (btn) btn.disabled = false; }
+    } finally { if (btn) { btn.disabled = false; btn.classList.remove('busy'); } }
   });
   document.body.appendChild(el);
   const first = $('input:not([type=hidden]),select,textarea', el); if (first) first.focus();

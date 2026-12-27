@@ -26,7 +26,7 @@ form.addEventListener('submit', async (e) => {
   if (data.password !== data.confirm) return showError('Passwords do not match.');
   delete data.confirm;
   const btn = form.querySelector('button[type=submit]');
-  btn.disabled = true;
+  btn.disabled = true; btn.classList.add('busy');
   try {
     const res = await fetch('/api/public/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
     const out = await res.json();
@@ -35,5 +35,5 @@ form.addEventListener('submit', async (e) => {
     form.classList.add('hidden');
     document.getElementById('done').classList.remove('hidden');
   } catch (err) { showError(err.message || 'Registration failed. Please try again.'); }
-  finally { btn.disabled = false; }
+  finally { btn.disabled = false; btn.classList.remove('busy'); }
 });

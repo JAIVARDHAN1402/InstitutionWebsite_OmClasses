@@ -43,7 +43,7 @@ form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = document.getElementById('enqMsg');
   const btn = form.querySelector('button');
-  btn.disabled = true;
+  btn.disabled = true; btn.classList.add('busy');
   try {
     const res = await fetch('/api/public/enquiry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
     const data = await res.json();
@@ -53,5 +53,5 @@ form.addEventListener('submit', async (e) => {
   } catch (err) {
     msg.innerHTML = '';
     const d = document.createElement('div'); d.className = 'alert error'; d.textContent = err.message || 'Could not send. Try again.'; msg.appendChild(d);
-  } finally { btn.disabled = false; }
+  } finally { btn.disabled = false; btn.classList.remove('busy'); }
 });

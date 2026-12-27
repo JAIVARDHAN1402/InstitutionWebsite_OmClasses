@@ -308,3 +308,12 @@ td input.mini { width: 90px; padding: .35em .5em; }
   .sidebar, .toolbar, .mobile-menu, .tt-slot .acts { display: none !important; }
   .app { display: block; }
 }
+
+/* Loading feedback */
+#loadBar { position: fixed; top: 0; left: 0; height: 3px; width: 0; z-index: 9999; background: linear-gradient(90deg, #e11d2e, #ff6b77); box-shadow: 0 0 8px rgba(225,29,46,.6); opacity: 0; transition: opacity .2s; pointer-events: none; }
+#loadBar.on { opacity: 1; animation: loadbar 1.2s ease-in-out infinite; }
+@keyframes loadbar { 0% { left: 0; width: 0; } 50% { left: 20%; width: 60%; } 100% { left: 100%; width: 0; } }
+button.busy, .btn.busy { position: relative; color: transparent !important; cursor: wait; }
+button.busy::after, .btn.busy::after { content: ''; position: absolute; left: 50%; top: 50%; width: 1em; height: 1em; margin: -.5em 0 0 -.5em; border: 2px solid rgba(255,255,255,.5); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
+.btn.outline.busy::after, .btn.dark.busy::after, .tabs button.busy::after { border-color: rgba(200,16,46,.3); border-top-color: #c8102e; }
+@keyframes spin { to { transform: rotate(360deg); } }

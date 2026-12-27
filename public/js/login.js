@@ -35,7 +35,7 @@ if (saved && localStorage.getItem('om_token')) location.href = saved.role === 'a
 document.getElementById('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = document.getElementById('msg');
-  msg.innerHTML = ''; btn.disabled = true;
+  msg.innerHTML = ''; btn.disabled = true; btn.classList.add('busy');
   try {
     const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
     const data = await res.json();
@@ -45,7 +45,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     finishLogin(data.token, data.user);
   } catch (err) {
     const d = document.createElement('div'); d.className = 'alert error'; d.textContent = err.message || 'Login failed.'; msg.appendChild(d);
-  } finally { btn.disabled = false; }
+  } finally { btn.disabled = false; btn.classList.remove('busy'); }
 });
 
 function finishLogin(token, user) {
@@ -74,6 +74,9 @@ function showChangePassword(data, currentPassword) {
     e.preventDefault();
     const msg = form.querySelector('.cp-msg'); msg.innerHTML = '';
     const f = Object.fromEntries(new FormData(form));
+    const sb = form.querySelector('button[type=submit]');
+    if (sb.disabled) return;
+    sb.disabled = true; sb.classList.add('busy');
     try {
       if (f.next !== f.confirm) throw new Error('The two passwords do not match.');
       const res = await fetch('/api/auth/change-password', {
@@ -86,6 +89,7 @@ function showChangePassword(data, currentPassword) {
       finishLogin(r.token, data.user);
     } catch (err) {
       const d = document.createElement('div'); d.className = 'alert error'; d.textContent = err.message; msg.appendChild(d);
+      sb.disabled = false; sb.classList.remove('busy');
     }
   });
 }
