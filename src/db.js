@@ -15,7 +15,7 @@ function localUrl() {
 }
 const remoteUrl = process.env.TURSO_DATABASE_URL;
 // Online databases use the pure-JavaScript web client (no native files needed on Vercel).
-const { createClient } = remoteUrl ? require('@libsql/client/web') : require('@libsql/client');
+const { createClient } = /^(libsql|https?):/.test(remoteUrl || '') ? require('@libsql/client/web') : require('@libsql/client');
 const client = createClient({
   url: remoteUrl || localUrl(),
   authToken: process.env.TURSO_AUTH_TOKEN || undefined,
@@ -165,6 +165,11 @@ CREATE TABLE IF NOT EXISTS extra_classes (
   room TEXT,
   note TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  window_start INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_extra_batch ON extra_classes(batch_id, date);
 CREATE INDEX IF NOT EXISTS idx_syllabus_batch ON syllabus(batch_id, subject_id);
@@ -351,6 +356,13 @@ async function init() {
   }
   if (!(await hasColumn('users', 'pending'))) {
     await client.execute('ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0');
+  }
+  // Security: logins are invalidated when the password changes; known default passwords must be changed.
+  if (!(await hasColumn('users', 'password_changed_at'))) {
+    await client.execute('ALTER TABLE users ADD COLUMN password_changed_at INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!(await hasColumn('users', 'must_change_password'))) {
+    await client.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   }
 
   for (const s of ['Physics', 'Chemistry', 'Mathematics', 'Biology']) {

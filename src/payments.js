@@ -4,7 +4,8 @@ const KEY_ID = process.env.RAZORPAY_KEY_ID || '';
 const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
 
 const razorpayEnabled = Boolean(KEY_ID && KEY_SECRET);
-const demoEnabled = !razorpayEnabled && process.env.DEMO_PAYMENTS !== 'false';
+// Demo payments mark a fee as paid without real money, so they are never allowed on the live (Vercel) site.
+const demoEnabled = !razorpayEnabled && !process.env.VERCEL && process.env.DEMO_PAYMENTS !== 'false';
 
 async function createOrder(amountRupees, receipt) {
   const res = await fetch('https://api.razorpay.com/v1/orders', {

@@ -121,7 +121,7 @@ function studentForm(s = {}, isNew) {
     </div>
     ${isNew ? `<div class="grid-2">
       <div class="field"><label>Login username</label><input disabled value="Created automatically" title="Format XXYYNNNN, e.g. 26SL0001"></div>
-      <div class="field"><label>Login password * (min 6)</label><input name="password" type="text" required minlength="6"></div></div>
+      <div class="field"><label>Login password * (min 8)</label><input name="password" type="text" required minlength="8"></div></div>
       <p class="muted" style="font-size:.82rem;margin:-.4rem 0 1rem">Username format <b>XXYYNNNN</b>: admission year + level (SL School, FL Foundation, JL JEE, NL NEET) + number, e.g. 26SL0001.</p>` : ''}
     <div class="grid-2">
       <div class="field"><label>Roll no.</label><input name="roll_no" value="${esc(s.roll_no)}"></div>
@@ -189,7 +189,7 @@ async function renderStudents(view) {
     $$('[data-edit]', view).forEach((x) => x.onclick = () => editStudent(list.find((s) => s.id == x.dataset.edit)));
     $$('[data-pw]', view).forEach((x) => x.onclick = () => modal({
       title: 'Reset password', submitText: 'Reset',
-      body: `<div class="field"><label>New password for ${esc(list.find((s) => s.id == x.dataset.pw).name)} (min 6)</label><input name="password" type="text" required minlength="6"></div>`,
+      body: `<div class="field"><label>New password for ${esc(list.find((s) => s.id == x.dataset.pw).name)} (min 8)</label><input name="password" type="text" required minlength="6"></div>`,
       onSubmit: async (f) => { await api(`/admin/students/${x.dataset.pw}/reset-password`, { method: 'POST', body: formData(f) }); toast('Password reset.'); },
     }));
     $$('[data-approve]', view).forEach((x) => x.onclick = () => {

@@ -88,7 +88,8 @@ async function renderSyllabus(view) {
 // =============== Timetable ===============
 async function renderTimetable(view) {
   const [rows, extras] = await Promise.all([api('/student/timetable'), api('/student/extra-classes')]);
-  actions('<button class="btn dark" onclick="window.print()">Print</button>');
+  actions('<button class="btn dark" id="printBtn">Print</button>');
+  document.getElementById('printBtn')?.addEventListener('click', () => window.print());
   const todayDow = new Date().getDay() || 7;
   view.innerHTML = `<div class="panel"><div class="tt-grid">${DAYS.slice(1).map((d, i) => {
     const slots = rows.filter((r) => r.day === i + 1);

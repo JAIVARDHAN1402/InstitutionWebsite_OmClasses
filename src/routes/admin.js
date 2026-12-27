@@ -1,5 +1,6 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const { passwordProblem } = require('../auth');
 const {
   get, all, run, tx, recordPayment, generateUsername, createEnrollmentFees,
   deleteStudent, deleteBatch, deleteSubject, deleteSyllabusItem, deleteTest, deleteFee,
@@ -93,7 +94,8 @@ router.get('/students', async (req, res) => {
 router.post('/students', async (req, res) => {
   const s = req.body;
   if (!s.name || !s.password) return bad(res, 'Name and password are required.');
-  if (String(s.password).length < 6) return bad(res, 'Password must be at least 6 characters.');
+  const weak = passwordProblem(s.password, { role: 'student', username: '' });
+  if (weak) return bad(res, weak);
   const batch = await get('SELECT program FROM batches WHERE id=?', id(s.batch_id));
   if (!batch) return bad(res, 'Choose a batch. The username is created from the batch level.');
   const joined = /^\d{4}-\d\d-\d\d$/.test(s.joined_on || '') ? s.joined_on : new Date().toISOString().slice(0, 10);
@@ -148,8 +150,12 @@ router.post('/students/:id/generate-fees', async (req, res) => {
 });
 router.post('/students/:id/reset-password', async (req, res) => {
   const pw = String(req.body.password || '');
-  if (pw.length < 6) return bad(res, 'Password must be at least 6 characters.');
-  await run("UPDATE users SET password_hash=? WHERE id=? AND role='student'", bcrypt.hashSync(pw, 10), id(req.params.id));
+  const stu = await get("SELECT id, username, role FROM users WHERE id=? AND role='student'", id(req.params.id));
+  if (!stu) return res.status(404).json({ error: 'Student not found.' });
+  const weak = passwordProblem(pw, stu);
+  if (weak) return bad(res, weak);
+  // Changing password_changed_at logs the student out everywhere.
+  await run('UPDATE users SET password_hash=?, password_changed_at=?, must_change_password=0 WHERE id=?', bcrypt.hashSync(pw, 10), Date.now(), stu.id);
   res.json({ ok: true });
 });
 router.delete('/students/:id', async (req, res) => {

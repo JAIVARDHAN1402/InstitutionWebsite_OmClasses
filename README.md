@@ -27,7 +27,7 @@ Open http://localhost:3000
 | Admin   | `admin`    | `OmAdmin@123` |
 | Student | `26JL0001` | `Student@123` (demo student in "Class 11 - IIT JEE") |
 
-**Change the admin password right away** (Admin → Settings → Change password), or set `ADMIN_USERNAME` / `ADMIN_PASSWORD` in `.env` before the first run.
+These default passwords are public, so the site **forces a new password** the first time anyone logs in with one of them (admin: at least 10 characters with letters and numbers; students: at least 8).
 
 ## Student usernames
 
@@ -98,6 +98,17 @@ On the first request the app creates the tables in Turso itself.
 ## Data and backups
 
 Locally all data is in `data/omclasses.db`: to back up, copy the `data/` folder. On the live site the data is in Turso: use Turso's dashboard or CLI (`turso db shell <name> .dump > backup.sql`) to back it up. To start with no demo data, set `SEED_DEMO=false` before the first run.
+
+## Security
+
+- **Passwords:** stored as bcrypt hashes. Published default passwords must be replaced on first login. Changing or resetting a password logs that account out on every other device.
+- **Brute-force protection:** failed logins are limited per IP + username, per username and per IP; registrations and enquiries are rate-limited too. The limits are kept in the database, so they hold across all Vercel instances.
+- **Access control:** every admin API checks the admin role; students can only read their own records.
+- **SQL injection:** all queries use parameters.
+- **XSS and clickjacking:** user text is escaped before display, and a strict Content Security Policy only allows scripts from this site and Razorpay. The site cannot be framed.
+- **Transport:** HTTPS with HSTS on Vercel; API responses are never cached.
+- **Payments:** Razorpay signatures are verified on the server; demo payments are always disabled on the live site.
+- **Secrets:** `.env` and `data/` are never committed. Keep the Turso token and `JWT_SECRET` private, and rotate them if they leak.
 
 ## Before going live
 

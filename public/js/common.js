@@ -45,7 +45,7 @@ async function api(path, { method = 'GET', body } = {}) {
   });
   let data = {};
   try { data = await res.json(); } catch { /* empty body */ }
-  if (res.status === 401) { logout(); throw new Error('Session expired.'); }
+  if (res.status === 401 || data.code === 'PASSWORD_CHANGE_REQUIRED') { logout(); throw new Error('Please log in again.'); }
   if (!res.ok) throw new Error(data.error || 'Request failed.');
   return data;
 }
@@ -145,13 +145,14 @@ function openChangePassword() {
   modal({
     title: 'Change password',
     body: `<div class="field"><label>Current password</label><input type="password" name="current" required autocomplete="current-password"></div>
-           <div class="field"><label>New password (min 6 characters)</label><input type="password" name="next" required minlength="6" autocomplete="new-password"></div>
+           <div class="field"><label>New password (min 8 characters; admin: 10 with letters &amp; numbers)</label><input type="password" name="next" required minlength="8" autocomplete="new-password"></div>
            <div class="field"><label>Confirm new password</label><input type="password" name="confirm" required autocomplete="new-password"></div>`,
     onSubmit: async (f) => {
       const d = formData(f);
       if (d.next !== d.confirm) throw new Error('New passwords do not match.');
-      await api('/auth/change-password', { method: 'POST', body: d });
-      toast('Password changed.');
+      const r = await api('/auth/change-password', { method: 'POST', body: d });
+      if (r.token) localStorage.setItem('om_token', r.token); // other devices are logged out
+      toast('Password changed. Other devices have been logged out.');
     },
   });
 }
