@@ -1,7 +1,6 @@
 const path = require('path');
 const fs = require('fs');
 const { AsyncLocalStorage } = require('async_hooks');
-const { createClient } = require('@libsql/client');
 const bcrypt = require('bcryptjs');
 
 /*
@@ -14,8 +13,11 @@ function localUrl() {
   fs.mkdirSync(dir, { recursive: true });
   return 'file:' + path.join(dir, 'omclasses.db').replace(/\\/g, '/');
 }
+const remoteUrl = process.env.TURSO_DATABASE_URL;
+// Online databases use the pure-JavaScript web client (no native files needed on Vercel).
+const { createClient } = remoteUrl ? require('@libsql/client/web') : require('@libsql/client');
 const client = createClient({
-  url: process.env.TURSO_DATABASE_URL || localUrl(),
+  url: remoteUrl || localUrl(),
   authToken: process.env.TURSO_AUTH_TOKEN || undefined,
 });
 
