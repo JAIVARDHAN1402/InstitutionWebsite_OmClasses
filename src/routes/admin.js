@@ -3,8 +3,9 @@ const bcrypt = require('bcryptjs');
 const { passwordProblem } = require('../auth');
 const {
   get, all, run, tx, recordPayment, generateUsername, createEnrollmentFees,
-  deleteStudent, deleteBatch, deleteSubject, deleteSyllabusItem, deleteTest, deleteFee,
+  deleteStudent, deleteBatch, deleteSubject, deleteSyllabusItem, deleteTest, deleteFee, deleteNote,
 } = require('../db');
+const { PROGRAMS, checkFile, readUpload, sendNoteFile } = require('../notes');
 
 const router = express.Router();
 const bad = (res, msg) => res.status(400).json({ error: msg });
@@ -34,7 +35,7 @@ router.get('/stats', async (req, res) => {
 // ---------- Batches ----------
 router.get('/batches', async (req, res) => {
   res.json(await all(`SELECT b.*, (SELECT COUNT(*) FROM students s JOIN users u ON u.id=s.user_id WHERE s.batch_id=b.id AND u.active=1) students,
-                       (SELECT COUNT(*) FROM syllabus y WHERE y.batch_id=b.id) syllabus_count, (SELECT COUNT(*) FROM timetable t WHERE t.batch_id=b.id) timetable_count
+                       (SELECT COUNT(*) FROM syllabus y WHERE y.batch_id=b.id) syllabus_count, (SELECT COUNT(*) FROM notes n WHERE n.batch_id=b.id OR n.program=b.program) notes_count
                 FROM batches b ORDER BY CASE program WHEN 'school' THEN 1 WHEN 'foundation' THEN 2 WHEN 'jee' THEN 3 ELSE 4 END, class_level`));
 });
 function validBatch(b) {
@@ -209,102 +210,73 @@ router.delete('/syllabus/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- Timetable ----------
-router.get('/timetable', async (req, res) => {
-  res.json(await all(`SELECT t.*, sub.name subject, b.name batch_name FROM timetable t LEFT JOIN subjects sub ON sub.id=t.subject_id
-                JOIN batches b ON b.id=t.batch_id WHERE (? IS NULL OR t.batch_id=?) ORDER BY t.day, t.start_time`,
-    id(req.query.batch_id), id(req.query.batch_id)));
-});
-function validSlot(t) {
-  if (!id(t.batch_id)) return 'Choose a batch.';
-  if (!(Number(t.day) >= 1 && Number(t.day) <= 7)) return 'Choose a day.';
-  if (!/^\d\d:\d\d$/.test(t.start_time || '') || !/^\d\d:\d\d$/.test(t.end_time || '')) return 'Enter start and end time.';
-  if (t.end_time <= t.start_time) return 'End time must be after start time.';
+// ---------- Notes ----------
+// A note goes to one batch (batch_id) or to every batch of a program (program).
+const noteTarget = (body) => {
+  const t = String(body.target || '');
+  if (t.startsWith('program:') && PROGRAMS.includes(t.slice(8))) return { batch_id: null, program: t.slice(8) };
+  if (t.startsWith('batch:') && id(t.slice(6))) return { batch_id: id(t.slice(6)), program: null };
   return null;
-}
-async function clash(t, exceptId) {
-  return await get(`SELECT t.*, sub.name subject FROM timetable t LEFT JOIN subjects sub ON sub.id=t.subject_id
-              WHERE t.batch_id=? AND t.day=? AND t.id IS NOT ? AND t.start_time < ? AND t.end_time > ?`,
-    id(t.batch_id), Number(t.day), exceptId, t.end_time, t.start_time);
-}
-router.post('/timetable', async (req, res) => {
-  const t = req.body; const err = validSlot(t); if (err) return bad(res, err);
-  const c = await clash(t, null);
-  if (c) return bad(res, `Clashes with ${c.subject || 'a class'} (${c.start_time}-${c.end_time}).`);
-  await run('INSERT INTO timetable (batch_id, day, start_time, end_time, subject_id, teacher, room, note) VALUES (?,?,?,?,?,?,?,?)',
-    id(t.batch_id), Number(t.day), t.start_time, t.end_time, id(t.subject_id), t.teacher, t.room, t.note);
+};
+router.get('/notes', async (req, res) => {
+  res.json(await all(`SELECT n.id, n.batch_id, n.program, n.subject_id, n.title, n.description, n.file_name, n.file_size, n.created_at,
+                       b.name batch_name, sub.name subject,
+                       (SELECT COUNT(*) FROM note_solutions x WHERE x.note_id=n.id) solutions,
+                       (SELECT COUNT(*) FROM students st JOIN users u ON u.id=st.user_id JOIN batches sb ON sb.id=st.batch_id
+                         WHERE u.active=1 AND u.pending=0 AND (st.batch_id=n.batch_id OR sb.program=n.program)) recipients
+                FROM notes n LEFT JOIN batches b ON b.id=n.batch_id LEFT JOIN subjects sub ON sub.id=n.subject_id
+                ORDER BY n.created_at DESC, n.id DESC`));
+});
+router.post('/notes', async (req, res) => {
+  const { title, description, subject_id } = req.body;
+  const target = noteTarget(req.body);
+  if (!target) return bad(res, 'Choose who should receive this note.');
+  if (!String(title || '').trim()) return bad(res, 'Enter a title.');
+  if (target.batch_id && !(await get('SELECT id FROM batches WHERE id=?', target.batch_id))) return bad(res, 'That batch does not exist.');
+  const r = await run('INSERT INTO notes (batch_id, program, subject_id, title, description) VALUES (?,?,?,?,?)',
+    target.batch_id, target.program, id(subject_id), String(title).trim().slice(0, 200), String(description || '').trim().slice(0, 5000));
+  res.json({ id: r.lastInsertRowid });
+});
+router.put('/notes/:id', async (req, res) => {
+  const { title, description, subject_id } = req.body;
+  const target = noteTarget(req.body);
+  if (!target) return bad(res, 'Choose who should receive this note.');
+  if (!String(title || '').trim()) return bad(res, 'Enter a title.');
+  await run('UPDATE notes SET batch_id=?, program=?, subject_id=?, title=?, description=? WHERE id=?',
+    target.batch_id, target.program, id(subject_id), String(title).trim().slice(0, 200), String(description || '').trim().slice(0, 5000), id(req.params.id));
   res.json({ ok: true });
 });
-router.put('/timetable/:id', async (req, res) => {
-  const t = req.body; const err = validSlot(t); if (err) return bad(res, err);
-  const c = await clash(t, id(req.params.id));
-  if (c) return bad(res, `Clashes with ${c.subject || 'a class'} (${c.start_time}-${c.end_time}).`);
-  await run('UPDATE timetable SET batch_id=?, day=?, start_time=?, end_time=?, subject_id=?, teacher=?, room=?, note=? WHERE id=?',
-    id(t.batch_id), Number(t.day), t.start_time, t.end_time, id(t.subject_id), t.teacher, t.room, t.note, id(req.params.id));
-  res.json({ ok: true });
-});
-router.delete('/timetable/:id', async (req, res) => {
-  await run('DELETE FROM timetable WHERE id=?', id(req.params.id));
-  res.json({ ok: true });
-});
-
-// ---------- Extra (one-off) classes ----------
-function localDate(d = new Date()) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-// Classes scheduled for a single date, outside the weekly timetable.
-router.get('/extra-classes', async (req, res) => {
-  const upcoming = req.query.all === '1' ? null : localDate();
-  res.json(await all(`SELECT e.*, sub.name subject, b.name batch_name FROM extra_classes e LEFT JOIN subjects sub ON sub.id=e.subject_id
-                JOIN batches b ON b.id=e.batch_id WHERE (? IS NULL OR e.batch_id=?) AND (? IS NULL OR e.date >= ?)
-                ORDER BY e.date, e.start_time`, id(req.query.batch_id), id(req.query.batch_id), upcoming, upcoming));
-});
-async function extraClash(e, exceptId) {
-  const dow = new Date(e.date + 'T00:00:00').getDay() || 7;
-  const weekly = await get(`SELECT t.start_time, t.end_time, sub.name subject FROM timetable t LEFT JOIN subjects sub ON sub.id=t.subject_id
-                      WHERE t.batch_id=? AND t.day=? AND t.start_time < ? AND t.end_time > ?`, id(e.batch_id), dow, e.end_time, e.start_time);
-  if (weekly) return `regular ${weekly.subject || 'class'} (${weekly.start_time}-${weekly.end_time})`;
-  const extra = await get(`SELECT e.start_time, e.end_time, sub.name subject FROM extra_classes e LEFT JOIN subjects sub ON sub.id=e.subject_id
-                     WHERE e.batch_id=? AND e.date=? AND e.id IS NOT ? AND e.start_time < ? AND e.end_time > ?`, id(e.batch_id), e.date, exceptId, e.end_time, e.start_time);
-  if (extra) return `extra ${extra.subject || 'class'} (${extra.start_time}-${extra.end_time})`;
-  return null;
-}
-function validExtra(e) {
-  if (!id(e.batch_id)) return 'Choose a batch.';
-  if (!/^\d{4}-\d\d-\d\d$/.test(e.date || '')) return 'Choose a date.';
-  if (!/^\d\d:\d\d$/.test(e.start_time || '') || !/^\d\d:\d\d$/.test(e.end_time || '')) return 'Enter start and end time.';
-  if (e.end_time <= e.start_time) return 'End time must be after start time.';
-  return null;
-}
-router.post('/extra-classes', async (req, res) => {
-  const e = req.body; const err = validExtra(e); if (err) return bad(res, err);
-  if (e.date < localDate()) return bad(res, 'The date is in the past.');
-  const c = await extraClash(e, null);
-  if (c) return bad(res, `Clashes with ${c} on that day.`);
+// The file is sent as the raw request body; its name comes in the X-File-Name header.
+router.put('/notes/:id/file', readUpload, async (req, res) => {
+  const note = await get('SELECT id FROM notes WHERE id=?', id(req.params.id));
+  if (!note) return res.status(404).json({ error: 'Note not found.' });
+  const f = checkFile(req.get('X-File-Name'), Buffer.isBuffer(req.body) ? req.body : null);
+  if (typeof f === 'string') return bad(res, f);
   await tx(async () => {
-    await run('INSERT INTO extra_classes (batch_id, date, start_time, end_time, subject_id, teacher, room, note) VALUES (?,?,?,?,?,?,?,?)',
-      id(e.batch_id), e.date, e.start_time, e.end_time, id(e.subject_id), e.teacher, e.room, e.note);
-    if (e.announce) {
-      const subject = id(e.subject_id) ? (await get('SELECT name FROM subjects WHERE id=?', id(e.subject_id)))?.name : null;
-      const d = new Date(e.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
-      await run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)',
-        `Extra class: ${subject || e.note || 'Class'} on ${d}`,
-        [`Time: ${e.start_time} - ${e.end_time}`, e.teacher && `Teacher: ${e.teacher}`, e.room && `Room: ${e.room}`, e.note].filter(Boolean).join('\n'),
-        id(e.batch_id));
-    }
+    await run('INSERT INTO note_files (note_id, data) VALUES (?,?) ON CONFLICT(note_id) DO UPDATE SET data=excluded.data', note.id, req.body);
+    await run('UPDATE notes SET file_name=?, file_type=?, file_size=? WHERE id=?', f.name, f.mime, req.body.length, note.id);
+  });
+  res.json({ ok: true, file_name: f.name });
+});
+router.delete('/notes/:id/file', async (req, res) => {
+  await tx(async () => {
+    await run('DELETE FROM note_files WHERE note_id=?', id(req.params.id));
+    await run('UPDATE notes SET file_name=NULL, file_type=NULL, file_size=NULL WHERE id=?', id(req.params.id));
   });
   res.json({ ok: true });
 });
-router.put('/extra-classes/:id', async (req, res) => {
-  const e = req.body; const err = validExtra(e); if (err) return bad(res, err);
-  const c = await extraClash(e, id(req.params.id));
-  if (c) return bad(res, `Clashes with ${c} on that day.`);
-  await run('UPDATE extra_classes SET batch_id=?, date=?, start_time=?, end_time=?, subject_id=?, teacher=?, room=?, note=? WHERE id=?',
-    id(e.batch_id), e.date, e.start_time, e.end_time, id(e.subject_id), e.teacher, e.room, e.note, id(req.params.id));
-  res.json({ ok: true });
+router.get('/notes/:id/file', async (req, res) => {
+  const note = await get('SELECT id, file_name, file_type FROM notes WHERE id=?', id(req.params.id));
+  if (!note) return res.status(404).json({ error: 'Note not found.' });
+  await sendNoteFile(res, note);
 });
-router.delete('/extra-classes/:id', async (req, res) => {
-  await run('DELETE FROM extra_classes WHERE id=?', id(req.params.id));
+router.get('/notes/:id/solutions', async (req, res) => {
+  res.json(await all(`SELECT x.id, x.body, x.submitted_at, u.name, u.username, b.name batch_name FROM note_solutions x
+                JOIN users u ON u.id=x.student_id LEFT JOIN students st ON st.user_id=u.id LEFT JOIN batches b ON b.id=st.batch_id
+                WHERE x.note_id=? ORDER BY x.submitted_at DESC`, id(req.params.id)));
+});
+router.delete('/notes/:id', async (req, res) => {
+  await deleteNote(id(req.params.id));
   res.json({ ok: true });
 });
 
@@ -370,26 +342,6 @@ router.get('/payments', async (req, res) => {
   res.json(await all(`SELECT p.*, u.name student, f.title fee_title, b.name batch_name FROM payments p JOIN users u ON u.id=p.student_id
                 LEFT JOIN fees f ON f.id=p.fee_id LEFT JOIN students st ON st.user_id=u.id LEFT JOIN batches b ON b.id=st.batch_id
                 ORDER BY p.paid_at DESC, p.id DESC LIMIT 500`));
-});
-
-// ---------- Attendance ----------
-router.get('/attendance', async (req, res) => {
-  const bid = id(req.query.batch_id); const date = req.query.date;
-  if (!bid || !/^\d{4}-\d\d-\d\d$/.test(date || '')) return bad(res, 'Choose a batch and date.');
-  res.json(await all(`SELECT u.id, u.name, s.roll_no, a.status FROM students s JOIN users u ON u.id=s.user_id
-                LEFT JOIN attendance a ON a.student_id=u.id AND a.date=? WHERE s.batch_id=? AND u.active=1 ORDER BY s.roll_no, u.name`, date, bid));
-});
-router.post('/attendance', async (req, res) => {
-  const { batch_id, date, records } = req.body;
-  if (!id(batch_id) || !/^\d{4}-\d\d-\d\d$/.test(date || '') || !Array.isArray(records)) return bad(res, 'Invalid attendance data.');
-  await tx(async () => {
-    for (const r of records) {
-      if (!['P', 'A', 'L'].includes(r.status)) continue;
-      await run(`INSERT INTO attendance (student_id, batch_id, date, status) VALUES (?,?,?,?)
-           ON CONFLICT(student_id, date) DO UPDATE SET status=excluded.status, batch_id=excluded.batch_id`, id(r.student_id), id(batch_id), date, r.status);
-    }
-  });
-  res.json({ ok: true });
 });
 
 // ---------- Tests & results ----------

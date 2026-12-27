@@ -171,6 +171,37 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   count INTEGER NOT NULL,
   window_start INTEGER NOT NULL
 );
+-- Study notes uploaded by the admin. A note goes either to one batch
+-- (batch_id, e.g. Class 7 - School) or to every batch of a program
+-- (program, e.g. all IIT JEE students). The file itself is kept in
+-- note_files so that listing notes never loads file contents.
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER REFERENCES batches(id),
+  program TEXT CHECK (program IN ('school','foundation','jee','neet')),
+  subject_id INTEGER REFERENCES subjects(id),
+  title TEXT NOT NULL,
+  description TEXT,
+  file_name TEXT,
+  file_type TEXT,
+  file_size INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS note_files (
+  note_id INTEGER PRIMARY KEY REFERENCES notes(id),
+  data BLOB NOT NULL
+);
+-- A student's optional solution / answer to a note.
+CREATE TABLE IF NOT EXISTS note_solutions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note_id INTEGER NOT NULL REFERENCES notes(id),
+  student_id INTEGER NOT NULL REFERENCES users(id),
+  body TEXT NOT NULL,
+  submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (note_id, student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notes_batch ON notes(batch_id);
+CREATE INDEX IF NOT EXISTS idx_notes_program ON notes(program);
 CREATE INDEX IF NOT EXISTS idx_extra_batch ON extra_classes(batch_id, date);
 CREATE INDEX IF NOT EXISTS idx_syllabus_batch ON syllabus(batch_id, subject_id);
 CREATE INDEX IF NOT EXISTS idx_fees_student ON fees(student_id);
@@ -296,7 +327,7 @@ async function recordPayment({ feeId, studentId, amount, method, txnId, note }) 
 // Related rows are removed explicitly so deletes work the same on every connection.
 async function deleteStudent(uid) {
   await tx(async () => {
-    for (const t of ['student_progress', 'attendance', 'results', 'payment_orders', 'payments', 'fees']) {
+    for (const t of ['student_progress', 'attendance', 'results', 'payment_orders', 'payments', 'fees', 'note_solutions']) {
       await run(`DELETE FROM ${t} WHERE student_id=?`, uid);
     }
     await run('DELETE FROM students WHERE user_id=?', uid);
@@ -307,6 +338,9 @@ async function deleteBatch(bid) {
   await tx(async () => {
     await run('DELETE FROM student_progress WHERE syllabus_id IN (SELECT id FROM syllabus WHERE batch_id=?)', bid);
     await run('DELETE FROM results WHERE test_id IN (SELECT id FROM tests WHERE batch_id=?)', bid);
+    await run('DELETE FROM note_solutions WHERE note_id IN (SELECT id FROM notes WHERE batch_id=?)', bid);
+    await run('DELETE FROM note_files WHERE note_id IN (SELECT id FROM notes WHERE batch_id=?)', bid);
+    await run('DELETE FROM notes WHERE batch_id=?', bid);
     for (const t of ['syllabus', 'timetable', 'extra_classes', 'tests', 'attendance', 'announcements']) {
       await run(`DELETE FROM ${t} WHERE batch_id=?`, bid);
     }
@@ -318,7 +352,7 @@ async function deleteSubject(sid) {
   await tx(async () => {
     await run('DELETE FROM student_progress WHERE syllabus_id IN (SELECT id FROM syllabus WHERE subject_id=?)', sid);
     await run('DELETE FROM syllabus WHERE subject_id=?', sid);
-    for (const t of ['timetable', 'extra_classes', 'tests']) await run(`UPDATE ${t} SET subject_id=NULL WHERE subject_id=?`, sid);
+    for (const t of ['timetable', 'extra_classes', 'tests', 'notes']) await run(`UPDATE ${t} SET subject_id=NULL WHERE subject_id=?`, sid);
     await run('DELETE FROM subjects WHERE id=?', sid);
   });
 }
@@ -332,6 +366,13 @@ async function deleteTest(id) {
   await tx(async () => {
     await run('DELETE FROM results WHERE test_id=?', id);
     await run('DELETE FROM tests WHERE id=?', id);
+  });
+}
+async function deleteNote(id) {
+  await tx(async () => {
+    await run('DELETE FROM note_solutions WHERE note_id=?', id);
+    await run('DELETE FROM note_files WHERE note_id=?', id);
+    await run('DELETE FROM notes WHERE id=?', id);
   });
 }
 async function deleteFee(id) {
@@ -475,5 +516,5 @@ const ready = init();
 
 module.exports = {
   client, ready, run, get, all, tx, recordPayment, generateUsername, LEVEL_CODES, createEnrollmentFees,
-  deleteStudent, deleteBatch, deleteSubject, deleteSyllabusItem, deleteTest, deleteFee,
+  deleteStudent, deleteBatch, deleteSubject, deleteSyllabusItem, deleteTest, deleteFee, deleteNote,
 };

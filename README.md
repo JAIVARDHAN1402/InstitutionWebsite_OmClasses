@@ -47,8 +47,7 @@ Example: `26NL0003` is the third NEET student admitted in 2026. The level comes 
 - Students: add (creates their login), edit, deactivate, reset password, delete, search, filter by batch
 - Batches: create/edit batches per program and class (the class rules for each program are enforced)
 - Syllabus: add chapters one by one or in bulk, set status (pending / ongoing / completed), planned and completed dates, notes
-- Timetable: weekly timetable per batch with clash detection, printable
-- Attendance: mark Present / Absent / Late per batch per day
+- Notes: upload notes (PDF, Word, PowerPoint, Excel, images or text, up to 4 MB) for one class or a whole program (e.g. all IIT JEE students), see who sent a solution and read it
 - Tests & Marks: create tests, enter marks and remarks, see the class average
 - Fees: create fee invoices for a whole batch or one student, record cash/UPI/cheque payments with receipts, filter overdue, payment history
 - Announcements: for all students or one batch
@@ -56,9 +55,10 @@ Example: `26NL0003` is the third NEET student admitted in 2026. The level comes 
 - Settings: manage subjects (e.g. add Biology), change password
 
 **Student portal** (`/student`)
-- Dashboard: today's classes, syllabus progress, attendance %, fees due, announcements
+- Dashboard: latest notes, syllabus progress, fees due, announcements
 - My Syllabus: see what has been taught in class and tick off chapters they have revised (personal progress tracking)
-- Timetable, Attendance, Test Results (with class average and highest marks)
+- Notes: download notes for their class or program, and optionally paste their solution for the teacher
+- Test Results (with class average and highest marks)
 - Fees & Payments: pay online, see payment history, view and print receipts
 - Profile and change password
 

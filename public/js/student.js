@@ -4,19 +4,12 @@ function ring(p, label) {
   return `<div style="text-align:center"><div class="ring" style="--p:${p}"><div>${p}%</div></div><div class="muted" style="margin-top:.5rem;font-size:.85rem">${esc(label)}</div></div>`;
 }
 
-function extraList(list) {
-  return list.map((e) => `<div class="tt-slot extra"><span class="t">${fmtDate(e.date)} · ${DAYS[new Date(e.date + 'T00:00:00').getDay() || 7]} · ${fmtTime(e.start_time)} – ${fmtTime(e.end_time)}</span>
-    <b>${esc(e.subject || e.note || 'Class')} <span class="tag ongoing">Extra</span></b>
-    <div class="meta">${esc(e.teacher)}${e.room ? ' · ' + esc(e.room) : ''}</div>${e.subject && e.note ? `<div class="meta">${esc(e.note)}</div>` : ''}</div>`).join('');
-}
-
 // =============== Dashboard ===============
 async function renderDashboard(view) {
   const d = await api('/student/dashboard');
   const m = d.me;
   const classPct = pct(d.syllabus.classDone, d.syllabus.total);
   const myPct = pct(d.syllabus.myDone, d.syllabus.total);
-  const attPct = pct(d.attendance.present, d.attendance.total);
   view.innerHTML = `
     <div class="panel" style="background:linear-gradient(120deg,rgba(225,29,46,.22),var(--surface) 60%)">
       <h2 style="margin:0">Welcome, ${esc(m.name.split(' ')[0])} 👋</h2>
@@ -25,17 +18,15 @@ async function renderDashboard(view) {
     <div class="stats">
       <div class="stat-card"><div class="label">Class syllabus done</div><div class="value">${classPct}%</div><div class="sub">${d.syllabus.classDone} of ${d.syllabus.total} chapters</div></div>
       <div class="stat-card"><div class="label">My revision progress</div><div class="value">${myPct}%</div><div class="sub">${d.syllabus.myDone} chapters ticked by you</div></div>
-      <div class="stat-card"><div class="label">Attendance</div><div class="value">${d.attendance.total ? attPct + '%' : '—'}</div><div class="sub">${d.attendance.present} of ${d.attendance.total} days</div></div>
+      <div class="stat-card"><div class="label">Notes</div><div class="value">${d.notes.length}${d.notes.length === 5 ? '+' : ''}</div><div class="sub"><a href="#notes">Open notes →</a></div></div>
       <div class="stat-card"><div class="label">Fees due</div><div class="value ${d.fees.due ? 'red' : ''}">${rupees(d.fees.due)}</div>
         <div class="sub">${d.fees.n ? `Next due ${fmtDate(d.fees.next_due)} · <a href="#fees">Pay now →</a>` : d.fees.total ? 'All clear 🎉' : 'No fees assigned yet'}</div></div>
     </div>
     <div class="two-col">
       <div>
-        <div class="panel"><div class="panel-head"><h3>Today's classes</h3><a href="#timetable" class="btn ghost sm">Full timetable</a></div>
-          ${d.todayClasses.map((c) => `<div class="tt-slot ${c.extra ? 'extra' : ''}"><span class="t">${fmtTime(c.start_time)} – ${fmtTime(c.end_time)}</span>
-            <b>${esc(c.subject || c.note || 'Class')}${c.extra ? ' <span class="tag ongoing">Extra</span>' : ''}</b><div class="meta">${esc(c.teacher)}${c.room ? ' · ' + esc(c.room) : ''}</div></div>`).join('') || '<div class="empty">No classes today.</div>'}
+        <div class="panel"><div class="panel-head"><h3>Latest notes</h3><a href="#notes" class="btn ghost sm">All notes</a></div>
+          ${d.notes.map((n) => `<a class="list-item note-link" href="#notes"><b>${esc(n.title)}</b><div class="date">${n.subject ? esc(n.subject) + ' · ' : ''}${fmtDate(n.created_at)}</div></a>`).join('') || '<div class="empty">No notes yet.</div>'}
         </div>
-        ${d.upcomingExtra.length ? `<div class="panel"><div class="panel-head"><h3>Upcoming extra classes</h3></div>${extraList(d.upcomingExtra)}</div>` : ''}
         <div class="panel"><div class="panel-head"><h3>Currently being taught</h3><a href="#syllabus" class="btn ghost sm">Syllabus</a></div>
           ${d.syllabus.ongoing.map((s) => `<div class="list-item"><span class="tag ongoing">${esc(s.subject)}</span> <b>${esc(s.chapter)}</b></div>`).join('') || '<div class="empty">Nothing marked as ongoing.</div>'}
         </div>
@@ -85,37 +76,50 @@ async function renderSyllabus(view) {
   draw();
 }
 
-// =============== Timetable ===============
-async function renderTimetable(view) {
-  const [rows, extras] = await Promise.all([api('/student/timetable'), api('/student/extra-classes')]);
-  actions('<button class="btn dark" id="printBtn">Print</button>');
-  document.getElementById('printBtn')?.addEventListener('click', () => window.print());
-  const todayDow = new Date().getDay() || 7;
-  view.innerHTML = `<div class="panel"><div class="tt-grid">${DAYS.slice(1).map((d, i) => {
-    const slots = rows.filter((r) => r.day === i + 1);
-    return `<div class="tt-day ${todayDow === i + 1 ? 'today' : ''}"><h5>${d.slice(0, 3)}</h5>
-      ${slots.map((s) => `<div class="tt-slot"><span class="t">${fmtTime(s.start_time)} – ${fmtTime(s.end_time)}</span><b>${esc(s.subject || s.note || 'Class')}</b>
-        <div class="meta">${esc(s.teacher)}${s.room ? ' · ' + esc(s.room) : ''}</div>${s.subject && s.note ? `<div class="meta">${esc(s.note)}</div>` : ''}</div>`).join('')
-        || '<div class="muted" style="text-align:center;font-size:.8rem">—</div>'}</div>`;
-  }).join('')}</div>${rows.length ? '' : '<div class="empty">Timetable not published yet.</div>'}</div>
-    <div class="panel"><div class="panel-head"><h3>Upcoming extra classes</h3><span class="muted">One-time classes in addition to the weekly timetable</span></div>
-      ${extraList(extras) || '<div class="empty">No extra classes scheduled.</div>'}</div>`;
-}
-function actions(html) { $('#pageActions').innerHTML = html; }
-
-// =============== Attendance ===============
-async function renderAttendance(view) {
-  const rows = await api('/student/attendance');
-  const c = { P: 0, A: 0, L: 0 }; rows.forEach((r) => c[r.status]++);
-  view.innerHTML = `<div class="stats">
-      <div class="stat-card"><div class="label">Attendance</div><div class="value">${rows.length ? pct(c.P + c.L, rows.length) + '%' : '—'}</div></div>
-      <div class="stat-card"><div class="label">Present</div><div class="value">${c.P}</div></div>
-      <div class="stat-card"><div class="label">Late</div><div class="value">${c.L}</div></div>
-      <div class="stat-card"><div class="label">Absent</div><div class="value red">${c.A}</div></div></div>
-    <div class="panel"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Status</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${fmtDate(r.date)}</td><td>${new Date(r.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' })}</td>
-        <td><span class="tag ${r.status}">${{ P: 'Present', A: 'Absent', L: 'Late' }[r.status]}</span></td></tr>`).join('') || '<tr><td colspan="3" class="empty">No attendance recorded yet.</td></tr>'}
-    </tbody></table></div></div>`;
+// =============== Notes ===============
+async function renderNotes(view) {
+  const rows = await api('/student/notes');
+  if (!rows.length) { view.innerHTML = '<div class="panel empty">No notes yet. When your teachers upload notes for your class, they will appear here.</div>'; return; }
+  const draw = () => {
+    view.innerHTML = rows.map((n) => `<div class="panel note-card" id="note-${n.id}">
+        <div class="note-head"><div>
+          <h3>${esc(n.title)}</h3>
+          <div class="note-meta">${n.subject ? `<span class="tag">${esc(n.subject)}</span>` : ''}<span class="muted">${fmtDate(n.created_at)}</span>
+            ${n.my_solution ? '<span class="tag paid">Solution sent</span>' : ''}</div>
+        </div></div>
+        ${n.description ? `<div class="note-desc">${esc(n.description)}</div>` : ''}
+        ${n.file_name ? `<button type="button" class="file-chip" data-dl="${n.id}"><span class="ico">📄</span><span><b>${esc(n.file_name)}</b><small>${fileSize(n.file_size)} · Download</small></span></button>` : ''}
+        <details class="solution-box">
+          <summary>${n.my_solution ? 'My solution (sent ' + fmtDate(n.submitted_at) + ') · edit' : 'Paste my solution <span class="muted">(optional)</span>'}</summary>
+          <form data-sol="${n.id}">
+            <textarea name="body" maxlength="20000" placeholder="Type or paste your answers here.">${esc(n.my_solution)}</textarea>
+            <div class="toolbar" style="justify-content:flex-end">
+              ${n.my_solution ? `<button type="button" class="btn dark sm" data-remove="${n.id}">Remove</button>` : ''}
+              <button class="btn sm" type="submit">${n.my_solution ? 'Update solution' : 'Send solution'}</button>
+            </div>
+          </form>
+        </details>
+      </div>`).join('');
+    $$('[data-dl]', view).forEach((x) => x.onclick = () => { const n = rows.find((y) => y.id == x.dataset.dl); downloadFile(`/student/notes/${n.id}/file`, n.file_name).catch((e) => toast(e.message, 'error')); });
+    $$('form[data-sol]', view).forEach((f) => f.onsubmit = async (e) => {
+      e.preventDefault();
+      const n = rows.find((y) => y.id == f.dataset.sol);
+      const body = f.body.value.trim();
+      if (!body) { toast('Write your solution first.', 'error'); return; }
+      try {
+        await api(`/student/notes/${n.id}/solution`, { method: 'PUT', body: { body } });
+        n.my_solution = body; n.submitted_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+        toast('Solution sent to your teacher.'); draw();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $$('[data-remove]', view).forEach((b) => b.onclick = async () => {
+      if (!(await confirmBox('Remove your solution?', 'Remove'))) return;
+      const n = rows.find((y) => y.id == b.dataset.remove);
+      try { await api(`/student/notes/${n.id}/solution`, { method: 'PUT', body: { body: '' } }); n.my_solution = null; toast('Solution removed.'); draw(); }
+      catch (err) { toast(err.message, 'error'); }
+    });
+  };
+  draw();
 }
 
 // =============== Results ===============
@@ -254,8 +258,7 @@ if (me) {
     pages: {
       dashboard: { title: 'Dashboard', icon: '🏠', render: renderDashboard },
       syllabus: { title: 'My Syllabus', icon: '📚', render: renderSyllabus },
-      timetable: { title: 'Timetable', icon: '🗓️', render: renderTimetable },
-      attendance: { title: 'Attendance', icon: '✅', render: renderAttendance },
+      notes: { title: 'Notes', icon: '📒', render: renderNotes },
       results: { title: 'Test Results', icon: '📝', render: renderResults },
       fees: { title: 'Fees & Payments', icon: '💳', render: renderFees },
       announcements: { title: 'Announcements', icon: '📢', render: renderAnnouncements },

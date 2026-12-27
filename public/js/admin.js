@@ -79,12 +79,12 @@ async function renderBatches(view) {
       <td><span class="tag ${b.program}">${PROGRAMS[b.program]}</span></td><td>${b.class_level}</td><td>${esc(b.session) || '—'}</td>
       <td>${feeText(b)}</td><td>${b.students}</td>
       <td style="font-size:.82rem">${b.syllabus_count ? `${b.syllabus_count} chapters` : '<span class="tag due">No syllabus</span>'}<br>
-        ${b.timetable_count ? `${b.timetable_count} classes / week` : '<span class="tag due">No timetable</span>'}</td>
+        ${b.notes_count} note(s)</td>
       <td><div class="actions"><button class="btn dark sm" data-edit="${b.id}">Edit</button><button class="btn danger sm" data-del="${b.id}">Delete</button></div></td>
     </tr>`).join('') || '<tr><td colspan="8" class="empty">No batches yet.</td></tr>'}</tbody></table></div></div>`;
   $$('[data-edit]', view).forEach((x) => x.onclick = () => editBatch(state.batches.find((b) => b.id == x.dataset.edit)));
   $$('[data-del]', view).forEach((x) => x.onclick = async () => {
-    if (!(await confirmBox('Delete this batch? Its syllabus, timetable, tests and attendance will also be deleted. Students stay but will have no batch.'))) return;
+    if (!(await confirmBox('Delete this batch? Its syllabus, tests and class notes will also be deleted. Students stay but will have no batch.'))) return;
     await api(`/admin/batches/${x.dataset.del}`, { method: 'DELETE' }); toast('Batch deleted.'); rerender();
   });
 }
@@ -223,7 +223,7 @@ async function renderStudents(view) {
       await api(`/admin/students/${x.dataset.reject}`, { method: 'DELETE' }); toast('Registration rejected.'); load();
     });
     $$('[data-del]', view).forEach((x) => x.onclick = async () => {
-      if (!(await confirmBox('Permanently delete this student and all their fees, payments, attendance and results? To keep records, edit the student and untick "Account active" instead.'))) return;
+      if (!(await confirmBox('Permanently delete this student and all their fees, payments, results and note solutions? To keep records, edit the student and untick "Account active" instead.'))) return;
       await api(`/admin/students/${x.dataset.del}`, { method: 'DELETE' }); toast('Student deleted.'); load();
     });
   };
@@ -299,134 +299,97 @@ async function renderSyllabus(view) {
   await load();
 }
 
-// =============== Timetable ===============
-function slotForm(t = {}) {
-  return `<div class="grid-2">
-      <div class="field"><label>Batch *</label><select name="batch_id">${options(state.batches, t.batch_id ?? state.batchId)}</select></div>
-      <div class="field"><label>Day *</label><select name="day">${DAYS.slice(1).map((d, i) => `<option value="${i + 1}" ${Number(t.day) === i + 1 ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
-    </div>
+// =============== Notes ===============
+const ACCEPT = '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.txt';
+const PROGRAM_ORDER = ['school', 'foundation', 'jee', 'neet'];
+const PROGRAM_ALL = { school: 'All School students (Class 6–12)', foundation: 'All Foundation students (Class 9–10)', jee: 'All IIT JEE students (Class 11 & 12)', neet: 'All NEET students (Class 11 & 12)' };
+const noteTargetValue = (n) => (n.program ? `program:${n.program}` : n.batch_id ? `batch:${n.batch_id}` : '');
+const noteTargetLabel = (n) => (n.program ? PROGRAM_ALL[n.program] : n.batch_name || '—');
+function targetOptions(selected, { blank = 'Choose who receives it' } = {}) {
+  const opt = (v, label) => `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(label)}</option>`;
+  return `<option value="">${esc(blank)}</option>
+    <optgroup label="Whole program">${PROGRAM_ORDER.map((p) => opt(`program:${p}`, PROGRAM_ALL[p])).join('')}</optgroup>
+    ${PROGRAM_ORDER.map((p) => {
+      const list = state.batches.filter((b) => b.program === p);
+      return list.length ? `<optgroup label="One class · ${esc(PROGRAMS[p])}">${list.map((b) => opt(`batch:${b.id}`, b.name)).join('')}</optgroup>` : '';
+    }).join('')}`;
+}
+function noteForm(n = {}) {
+  return `<div class="field"><label>Send to *</label><select name="target" required>${targetOptions(noteTargetValue(n))}</select>
+      <div class="muted" style="font-size:.8rem;margin-top:.3rem">"Whole program" reaches every class of that program. "One class" reaches only that class.</div></div>
     <div class="grid-2">
-      <div class="field"><label>Start time *</label><input type="time" name="start_time" value="${esc(t.start_time)}" required></div>
-      <div class="field"><label>End time *</label><input type="time" name="end_time" value="${esc(t.end_time)}" required></div>
+      <div class="field"><label>Title *</label><input name="title" value="${esc(n.title)}" required maxlength="200" placeholder="e.g. Laws of Motion – Practice Sheet 1"></div>
+      <div class="field"><label>Subject</label><select name="subject_id">${options(state.subjects, n.subject_id, { blank: '— Any —' })}</select></div>
     </div>
-    <div class="grid-3">
-      <div class="field"><label>Subject</label><select name="subject_id">${options(state.subjects, t.subject_id, { blank: '— Other —' })}</select></div>
-      <div class="field"><label>Teacher</label><input name="teacher" value="${esc(t.teacher)}" list="facultyList" placeholder="Choose or type"><datalist id="facultyList">${FACULTY.map((f) => `<option value="${esc(f)}">`).join('')}</datalist></div>
-      <div class="field"><label>Room</label><input name="room" value="${esc(t.room)}"></div>
-    </div>
-    <div class="field"><label>Note</label><input name="note" value="${esc(t.note)}" placeholder="e.g. Doubt session, Test"></div>`;
+    <div class="field"><label>Instructions / message</label><textarea name="description" maxlength="5000" placeholder="e.g. Solve Q1–Q10 and paste your answers.">${esc(n.description)}</textarea></div>
+    <div class="field"><label>${n.file_name ? 'Replace file' : 'File'} <span class="muted" style="font-weight:400">(PDF, Word, PowerPoint, Excel, image or text · up to 4 MB)</span></label>
+      <input type="file" name="file" accept="${ACCEPT}">
+      ${n.file_name ? `<label style="display:flex;gap:.5rem;align-items:center;margin-top:.5rem;font-weight:400"><input type="checkbox" name="remove_file"> Remove the current file (${esc(n.file_name)})</label>` : ''}</div>`;
 }
-function timetableGrid(rows, editable) {
-  const todayDow = new Date().getDay() || 7;
-  return `<div class="tt-grid">${DAYS.slice(1).map((d, i) => {
-    const slots = rows.filter((r) => r.day === i + 1);
-    return `<div class="tt-day ${todayDow === i + 1 ? 'today' : ''}"><h5>${d.slice(0, 3)}</h5>
-      ${slots.map((s) => `<div class="tt-slot"><span class="t">${fmtTime(s.start_time)} – ${fmtTime(s.end_time)}</span>
-        <b>${esc(s.subject || s.note || 'Class')}</b><div class="meta">${esc(s.teacher)}${s.room ? ' · ' + esc(s.room) : ''}</div>
-        ${s.subject && s.note ? `<div class="meta">${esc(s.note)}</div>` : ''}
-        ${editable ? `<div class="acts"><button type="button" class="btn dark sm" data-edit="${s.id}">Edit</button><button type="button" class="btn danger sm" data-del="${s.id}">×</button></div>` : ''}
-      </div>`).join('') || '<div class="muted" style="text-align:center;font-size:.8rem">—</div>'}</div>`;
-  }).join('')}</div>`;
+async function saveNote(f, existing) {
+  const d = formData(f);
+  const file = f.querySelector('input[type=file]').files[0];
+  if (file && file.size > 4 * 1024 * 1024) throw new Error('The file is too large. The limit is 4 MB.');
+  const body = { target: d.target, title: d.title, subject_id: d.subject_id, description: d.description };
+  if (existing) {
+    await api(`/admin/notes/${existing.id}`, { method: 'PUT', body });
+    if (file) await uploadFile(`/admin/notes/${existing.id}/file`, file);
+    else if (d.remove_file) await api(`/admin/notes/${existing.id}/file`, { method: 'DELETE' });
+    return;
+  }
+  const { id } = await api('/admin/notes', { method: 'POST', body });
+  if (file) {
+    try { await uploadFile(`/admin/notes/${id}/file`, file); } catch (e) {
+      await api(`/admin/notes/${id}`, { method: 'DELETE' }).catch(() => {});
+      throw e;
+    }
+  }
 }
-function extraForm(e = {}) {
-  return `<div class="grid-2">
-      <div class="field"><label>Batch *</label><select name="batch_id">${options(state.batches, e.batch_id ?? state.batchId)}</select></div>
-      <div class="field"><label>Date *</label><input type="date" name="date" value="${esc(e.date || today())}" min="${e.id ? '' : today()}" required></div>
-    </div>
-    <div class="grid-2">
-      <div class="field"><label>Start time *</label><input type="time" name="start_time" value="${esc(e.start_time)}" required></div>
-      <div class="field"><label>End time *</label><input type="time" name="end_time" value="${esc(e.end_time)}" required></div>
-    </div>
-    <div class="grid-3">
-      <div class="field"><label>Subject</label><select name="subject_id">${options(state.subjects, e.subject_id, { blank: '— Other —' })}</select></div>
-      <div class="field"><label>Teacher</label><input name="teacher" value="${esc(e.teacher)}" list="facultyList2" placeholder="Choose or type"><datalist id="facultyList2">${FACULTY.map((f) => `<option value="${esc(f)}">`).join('')}</datalist></div>
-      <div class="field"><label>Room</label><input name="room" value="${esc(e.room)}"></div>
-    </div>
-    <div class="field"><label>Note</label><input name="note" value="${esc(e.note)}" placeholder="e.g. Doubt session, Revision, Test"></div>
-    ${e.id ? '' : '<label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="announce" checked> Also post an announcement to this batch</label>'}`;
+async function showSolutions(n) {
+  const rows = await api(`/admin/notes/${n.id}/solutions`);
+  modal({
+    title: `Solutions · ${n.title}`, wide: true, hideFooter: true,
+    body: `<p class="muted" style="margin-top:0">${rows.length} of ${n.recipients} student(s) have sent a solution. Sending a solution is optional.</p>
+      ${rows.map((r) => `<div class="panel" style="margin-bottom:.8rem"><div style="display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+          <b>${esc(r.name)} <span class="muted" style="font-weight:400">${esc(r.username)} · ${esc(r.batch_name) || '—'}</span></b>
+          <span class="muted" style="font-size:.85rem">${fmtDate(r.submitted_at)}</span></div>
+        <div class="solution-text">${esc(r.body)}</div></div>`).join('') || '<div class="empty">No solutions yet.</div>'}`,
+  });
 }
-
-async function renderTimetable(view) {
+async function renderNotes(view) {
   await loadRefs();
   if (!state.batches.length) { view.innerHTML = '<div class="empty">Create a batch first.</div>'; return; }
-  actions(`${batchSelect()}<button class="btn dark" id="ttPrint">Print</button><button class="btn dark" id="addExtra">+ Schedule extra class</button><button class="btn" id="addSlot">+ Add weekly class</button>`);
-  const load = async () => {
-    setBatch($('#batchPick').value);
-    const [rows, extras] = await Promise.all([api(`/admin/timetable?batch_id=${state.batchId}`), api(`/admin/extra-classes?batch_id=${state.batchId}`)]);
-    view.innerHTML = `<div class="panel"><div class="panel-head"><h3>${esc(state.batches.find((b) => b.id == state.batchId)?.name)} · weekly timetable</h3>
-      <span class="muted">${rows.length} class(es) per week</span></div>${timetableGrid(rows, true)}</div>
-      <div class="panel"><div class="panel-head"><h3>Upcoming extra classes</h3><span class="muted">One-time classes on a specific date</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Time</th><th>Subject</th><th>Teacher</th><th>Room</th><th>Note</th><th></th></tr></thead><tbody>
-        ${extras.map((e) => `<tr><td><b>${fmtDate(e.date)}</b><div class="muted" style="font-size:.8rem">${DAYS[new Date(e.date + 'T00:00:00').getDay() || 7]}</div></td>
-          <td>${fmtTime(e.start_time)} – ${fmtTime(e.end_time)}</td><td>${esc(e.subject) || '—'}</td><td>${esc(e.teacher) || '—'}</td><td>${esc(e.room) || '—'}</td><td>${esc(e.note) || '—'}</td>
-          <td><div class="actions"><button class="btn dark sm" data-xedit="${e.id}">Edit</button><button class="btn danger sm" data-xdel="${e.id}">Cancel</button></div></td></tr>`).join('')
-          || '<tr><td colspan="7" class="empty">No extra classes scheduled. Use "Schedule extra class" to add one.</td></tr>'}
-        </tbody></table></div></div>`;
-    $$('[data-xedit]', view).forEach((x) => x.onclick = () => {
-      const e = extras.find((y) => y.id == x.dataset.xedit);
-      modal({ title: 'Edit extra class', body: extraForm(e), onSubmit: async (f) => { await api(`/admin/extra-classes/${e.id}`, { method: 'PUT', body: formData(f) }); toast('Extra class updated.'); load(); } });
-    });
-    $$('[data-xdel]', view).forEach((x) => x.onclick = async () => {
-      if (!(await confirmBox('Cancel this extra class? It will be removed from students\' timetable.', 'Cancel class'))) return;
-      await api(`/admin/extra-classes/${x.dataset.xdel}`, { method: 'DELETE' }); toast('Extra class cancelled.'); load();
-    });
+  actions(`<select id="noteFilter">${targetOptions('', { blank: 'All notes' })}</select><button class="btn" id="addNote">+ Upload notes</button>`);
+  let rows = [];
+  const draw = () => {
+    const f = $('#noteFilter').value;
+    const list = f ? rows.filter((n) => noteTargetValue(n) === f) : rows;
+    view.innerHTML = list.map((n) => `<div class="panel note-card">
+        <div class="note-head"><div>
+            <h3>${esc(n.title)}</h3>
+            <div class="note-meta"><span class="tag ${esc(n.program || 'pending')}">${esc(noteTargetLabel(n))}</span>${n.subject ? `<span class="tag">${esc(n.subject)}</span>` : ''}<span class="muted">${fmtDate(n.created_at)}</span></div>
+          </div>
+          <div class="actions"><button class="btn dark sm" data-sol="${n.id}">Solutions (${n.solutions}/${n.recipients})</button><button class="btn dark sm" data-edit="${n.id}">Edit</button><button class="btn danger sm" data-del="${n.id}">Delete</button></div></div>
+        ${n.description ? `<div class="note-desc">${esc(n.description)}</div>` : ''}
+        ${n.file_name ? `<button type="button" class="file-chip" data-dl="${n.id}"><span class="ico">📄</span><span><b>${esc(n.file_name)}</b><small>${fileSize(n.file_size)} · Download</small></span></button>` : ''}
+      </div>`).join('') || `<div class="panel empty">${rows.length ? 'No notes for this selection.' : 'No notes yet. Use "Upload notes" to send notes to a class or a whole program.'}</div>`;
+    $$('[data-dl]', view).forEach((x) => x.onclick = () => { const n = rows.find((y) => y.id == x.dataset.dl); downloadFile(`/admin/notes/${n.id}/file`, n.file_name).catch((e) => toast(e.message, 'error')); });
+    $$('[data-sol]', view).forEach((x) => x.onclick = () => showSolutions(rows.find((y) => y.id == x.dataset.sol)).catch((e) => toast(e.message, 'error')));
     $$('[data-edit]', view).forEach((x) => x.onclick = () => {
-      const r = rows.find((y) => y.id == x.dataset.edit);
-      modal({ title: 'Edit class', body: slotForm(r), onSubmit: async (f) => { await api(`/admin/timetable/${r.id}`, { method: 'PUT', body: formData(f) }); toast('Class updated.'); load(); } });
+      const n = rows.find((y) => y.id == x.dataset.edit);
+      modal({ title: 'Edit notes', body: noteForm(n), wide: true, onSubmit: async (f) => { await saveNote(f, n); toast('Notes updated.'); load(); } });
     });
     $$('[data-del]', view).forEach((x) => x.onclick = async () => {
-      if (!(await confirmBox('Remove this class from the timetable?', 'Remove'))) return;
-      await api(`/admin/timetable/${x.dataset.del}`, { method: 'DELETE' }); toast('Class removed.'); load();
+      if (!(await confirmBox('Delete these notes? Students will no longer see them, and their solutions will be deleted too.'))) return;
+      await api(`/admin/notes/${x.dataset.del}`, { method: 'DELETE' }); toast('Notes deleted.'); load();
     });
   };
-  $('#batchPick').onchange = load;
-  $('#ttPrint').onclick = () => window.print();
-  $('#addExtra').onclick = () => modal({
-    title: 'Schedule extra class', body: extraForm({}), submitText: 'Schedule',
-    onSubmit: async (f) => {
-      const d = formData(f);
-      await api('/admin/extra-classes', { method: 'POST', body: d });
-      setBatch(d.batch_id); $('#batchPick').value = d.batch_id;
-      toast(d.announce ? 'Extra class scheduled and announced.' : 'Extra class scheduled.'); load();
-    },
+  const load = async () => { rows = await api('/admin/notes'); draw(); };
+  $('#noteFilter').onchange = draw;
+  $('#addNote').onclick = () => modal({
+    title: 'Upload notes', body: noteForm({}), submitText: 'Send to students', wide: true,
+    onSubmit: async (f) => { await saveNote(f); toast('Notes sent to students.'); load(); },
   });
-  $('#addSlot').onclick = () => modal({
-    title: 'Add class to timetable', body: slotForm({}),
-    onSubmit: async (f) => { const d = formData(f); await api('/admin/timetable', { method: 'POST', body: d }); setBatch(d.batch_id); $('#batchPick').value = d.batch_id; toast('Class added.'); load(); },
-  });
-  await load();
-}
-
-// =============== Attendance ===============
-async function renderAttendance(view) {
-  await loadRefs();
-  if (!state.batches.length) { view.innerHTML = '<div class="empty">Create a batch first.</div>'; return; }
-  actions(`${batchSelect()}<input type="date" id="attDate" value="${today()}">`);
-  const load = async () => {
-    setBatch($('#batchPick').value);
-    const rows = await api(`/admin/attendance?batch_id=${state.batchId}&date=${$('#attDate').value}`);
-    const marks = Object.fromEntries(rows.map((r) => [r.id, r.status || 'P']));
-    const draw = () => {
-      const c = { P: 0, A: 0, L: 0 }; Object.values(marks).forEach((v) => c[v]++);
-      $('#attSummary').textContent = `Present ${c.P} · Absent ${c.A} · Late ${c.L}`;
-      $$('[data-att]', view).forEach((b) => b.classList.toggle('on', marks[b.dataset.att] === b.dataset.v));
-    };
-    view.innerHTML = `<div class="panel"><div class="panel-head"><h3>Mark attendance · ${fmtDate($('#attDate').value)}</h3>
-        <div class="toolbar"><span class="muted" id="attSummary"></span><button class="btn dark sm" id="allP">All present</button><button class="btn" id="saveAtt">Save attendance</button></div></div>
-      ${rows.some((r) => r.status) ? '' : '<div class="alert info">Not marked yet for this date. Everyone is set to Present by default; change who was absent or late, then save.</div>'}
-      <div class="table-wrap"><table><thead><tr><th>Roll</th><th>Student</th><th style="text-align:right">P / A / L</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${esc(r.roll_no) || '—'}</td><td>${esc(r.name)}</td><td style="text-align:right"><div class="att-btns">
-        ${['P', 'A', 'L'].map((v) => `<button type="button" class="${v}" data-att="${r.id}" data-v="${v}">${v}</button>`).join('')}</div></td></tr>`).join('') || '<tr><td colspan="3" class="empty">No active students in this batch.</td></tr>'}
-      </tbody></table></div></div>`;
-    $$('[data-att]', view).forEach((b) => b.onclick = () => { marks[b.dataset.att] = b.dataset.v; draw(); });
-    $('#allP').onclick = () => { Object.keys(marks).forEach((k) => marks[k] = 'P'); draw(); };
-    $('#saveAtt').onclick = async () => {
-      await api('/admin/attendance', { method: 'POST', body: { batch_id: state.batchId, date: $('#attDate').value, records: Object.entries(marks).map(([student_id, status]) => ({ student_id, status })) } });
-      toast('Attendance saved.'); load();
-    };
-    draw();
-  };
-  $('#batchPick').onchange = load; $('#attDate').onchange = load;
   await load();
 }
 
@@ -632,8 +595,7 @@ if (me) {
       students: { title: 'Students', icon: '🎓', render: renderStudents },
       batches: { title: 'Batches', icon: '🗂️', render: renderBatches },
       syllabus: { title: 'Syllabus', icon: '📚', render: renderSyllabus },
-      timetable: { title: 'Timetable', icon: '🗓️', render: renderTimetable },
-      attendance: { title: 'Attendance', icon: '✅', render: renderAttendance },
+      notes: { title: 'Notes', icon: '📒', render: renderNotes },
       tests: { title: 'Tests & Marks', icon: '📝', render: renderTests },
       fees: { title: 'Fees', icon: '💳', render: renderFees },
       announcements: { title: 'Announcements', icon: '📢', render: renderAnnouncements },

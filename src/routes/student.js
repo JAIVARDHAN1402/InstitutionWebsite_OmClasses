@@ -1,13 +1,10 @@
 const express = require('express');
 const { get, all, run, recordPayment } = require('../db');
+const { sendNoteFile } = require('../notes');
 const payments = require('../payments');
 
 const router = express.Router();
 const id = (v) => Number.parseInt(v, 10) || null;
-
-function localDate(d = new Date()) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 async function profile(uid) {
   return await get(`SELECT u.id, u.name, u.username, u.phone, u.email, s.batch_id, s.roll_no, s.parent_name, s.parent_phone, s.address, s.dob, s.joined_on,
@@ -28,9 +25,6 @@ router.get('/me', async (req, res) => res.json(await profile(req.user.id)));
 router.get('/dashboard', async (req, res) => {
   const me = await profile(req.user.id);
   const syl = me.batch_id ? await syllabusFor(req.user.id, me.batch_id) : [];
-  const today = new Date();
-  const dow = today.getDay() === 0 ? 7 : today.getDay();
-  const att = await get(`SELECT COUNT(*) total, SUM(status='P') present, SUM(status='L') late FROM attendance WHERE student_id=?`, req.user.id);
   res.json({
     me,
     syllabus: {
@@ -39,16 +33,9 @@ router.get('/dashboard', async (req, res) => {
       myDone: syl.filter((s) => s.my_done).length,
       ongoing: syl.filter((s) => s.status === 'ongoing'),
     },
-    todayClasses: me.batch_id ? await all(`SELECT t.start_time, t.end_time, t.teacher, t.room, t.note, sub.name subject, 0 extra FROM timetable t LEFT JOIN subjects sub ON sub.id=t.subject_id
-                                     WHERE t.batch_id=? AND t.day=?
-                                     UNION ALL
-                                     SELECT e.start_time, e.end_time, e.teacher, e.room, e.note, sub.name subject, 1 extra FROM extra_classes e LEFT JOIN subjects sub ON sub.id=e.subject_id
-                                     WHERE e.batch_id=? AND e.date=?
-                                     ORDER BY start_time`, me.batch_id, dow, me.batch_id, localDate()) : [],
-    upcomingExtra: me.batch_id ? await all(`SELECT e.*, sub.name subject FROM extra_classes e LEFT JOIN subjects sub ON sub.id=e.subject_id
-                                      WHERE e.batch_id=? AND e.date > ? ORDER BY e.date, e.start_time LIMIT 5`, me.batch_id, localDate()) : [],
+    notes: me.batch_id ? await all(`SELECT n.id, n.title, n.created_at, sub.name subject FROM notes n LEFT JOIN subjects sub ON sub.id=n.subject_id
+                              WHERE n.batch_id=? OR n.program=? ORDER BY n.created_at DESC, n.id DESC LIMIT 5`, me.batch_id, me.program) : [],
     fees: await get(`SELECT COALESCE(SUM(CASE WHEN status='due' THEN amount END),0) due, SUM(status='due') n, MIN(CASE WHEN status='due' THEN due_date END) next_due, COUNT(*) total FROM fees WHERE student_id=?`, req.user.id),
-    attendance: { total: att.total, present: (att.present || 0) + (att.late || 0) },
     announcements: await all(`SELECT * FROM announcements WHERE batch_id IS NULL OR batch_id=? ORDER BY created_at DESC, id DESC LIMIT 5`, me.batch_id),
   });
 });
@@ -68,25 +55,44 @@ router.post('/syllabus/:id/toggle', async (req, res) => {
   res.json({ done: !existing });
 });
 
-router.get('/timetable', async (req, res) => {
+// ---------- Notes ----------
+// A student sees notes sent to their batch or to their whole program.
+async function myNote(req) {
   const me = await profile(req.user.id);
-  res.json(me.batch_id ? await all(`SELECT t.*, sub.name subject FROM timetable t LEFT JOIN subjects sub ON sub.id=t.subject_id
-                              WHERE t.batch_id=? ORDER BY t.day, t.start_time`, me.batch_id) : []);
+  if (!me.batch_id) return null;
+  return await get('SELECT id, file_name, file_type FROM notes WHERE id=? AND (batch_id=? OR program=?)', id(req.params.id), me.batch_id, me.program);
+}
+router.get('/notes', async (req, res) => {
+  const me = await profile(req.user.id);
+  res.json(me.batch_id ? await all(`SELECT n.id, n.title, n.description, n.file_name, n.file_size, n.created_at, sub.name subject,
+                                     x.body my_solution, x.submitted_at
+                              FROM notes n LEFT JOIN subjects sub ON sub.id=n.subject_id
+                              LEFT JOIN note_solutions x ON x.note_id=n.id AND x.student_id=?
+                              WHERE n.batch_id=? OR n.program=? ORDER BY n.created_at DESC, n.id DESC`, req.user.id, me.batch_id, me.program) : []);
 });
-
-router.get('/extra-classes', async (req, res) => {
-  const me = await profile(req.user.id);
-  res.json(me.batch_id ? await all(`SELECT e.*, sub.name subject FROM extra_classes e LEFT JOIN subjects sub ON sub.id=e.subject_id
-                              WHERE e.batch_id=? AND e.date >= ? ORDER BY e.date, e.start_time`, me.batch_id, localDate()) : []);
+router.get('/notes/:id/file', async (req, res) => {
+  const note = await myNote(req);
+  if (!note) return res.status(404).json({ error: 'Note not found.' });
+  await sendNoteFile(res, note);
+});
+// Optional: the student pastes their solution / answer. Sending an empty text removes it.
+router.put('/notes/:id/solution', async (req, res) => {
+  const note = await myNote(req);
+  if (!note) return res.status(404).json({ error: 'Note not found.' });
+  const body = String(req.body.body || '').trim();
+  if (body.length > 20000) return res.status(400).json({ error: 'The solution is too long (limit 20,000 characters).' });
+  if (!body) {
+    await run('DELETE FROM note_solutions WHERE note_id=? AND student_id=?', note.id, req.user.id);
+    return res.json({ ok: true, removed: true });
+  }
+  await run(`INSERT INTO note_solutions (note_id, student_id, body) VALUES (?,?,?)
+             ON CONFLICT(note_id, student_id) DO UPDATE SET body=excluded.body, submitted_at=datetime('now')`, note.id, req.user.id, body);
+  res.json({ ok: true });
 });
 
 router.get('/announcements', async (req, res) => {
   const me = await profile(req.user.id);
   res.json(await all('SELECT * FROM announcements WHERE batch_id IS NULL OR batch_id=? ORDER BY created_at DESC, id DESC', me.batch_id));
-});
-
-router.get('/attendance', async (req, res) => {
-  res.json(await all('SELECT date, status FROM attendance WHERE student_id=? ORDER BY date DESC', req.user.id));
 });
 
 router.get('/results', async (req, res) => {

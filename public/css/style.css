@@ -317,3 +317,21 @@ button.busy, .btn.busy { position: relative; color: transparent !important; curs
 button.busy::after, .btn.busy::after { content: ''; position: absolute; left: 50%; top: 50%; width: 1em; height: 1em; margin: -.5em 0 0 -.5em; border: 2px solid rgba(255,255,255,.5); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
 .btn.outline.busy::after, .btn.dark.busy::after, .tabs button.busy::after { border-color: rgba(200,16,46,.3); border-top-color: #c8102e; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Notes */
+.note-card h3 { margin: 0 0 .35rem; font-size: 1.1rem; }
+.note-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.note-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; font-size: .85rem; }
+.note-desc { white-space: pre-wrap; margin-top: .8rem; color: var(--text); line-height: 1.6; }
+.file-chip { display: inline-flex; align-items: center; gap: .75rem; margin-top: .9rem; padding: .65rem 1rem .65rem .8rem; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer; max-width: 100%; transition: border-color .15s; }
+.file-chip:hover { border-color: var(--red); }
+.file-chip .ico { font-size: 1.5rem; }
+.file-chip b { display: block; word-break: break-all; }
+.file-chip small { color: var(--muted); }
+.solution-box { margin-top: 1rem; border-top: 1px dashed var(--border); padding-top: .8rem; }
+.solution-box summary { cursor: pointer; font-weight: 600; color: var(--red-2, #ff4d5e); }
+.solution-box form { margin-top: .8rem; }
+.solution-box textarea { min-height: 160px; margin-bottom: .6rem; }
+.solution-text { white-space: pre-wrap; margin-top: .6rem; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: .8rem; max-height: 360px; overflow: auto; }
+a.note-link { display: block; color: inherit; text-decoration: none; }
+a.note-link:hover b { color: var(--red-2, #ff4d5e); }

@@ -70,6 +70,38 @@ async function api(path, { method = 'GET', body } = {}) {
   }
 }
 
+/** Uploads one file as the raw request body (the server checks its type and size). */
+async function uploadFile(path, file) {
+  if (file.size > 4 * 1024 * 1024) throw new Error('The file is too large. The limit is 4 MB.');
+  setLoading(1);
+  try {
+    const res = await fetch('/api' + path, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), Authorization: 'Bearer ' + localStorage.getItem('om_token') },
+      body: file,
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* empty body */ }
+    if (res.status === 401) { logout(); throw new Error('Please log in again.'); }
+    if (!res.ok) throw new Error(res.status === 413 ? 'The file is too large. The limit is 4 MB.' : data.error || 'Upload failed.');
+    return data;
+  } finally { setLoading(-1); }
+}
+
+/** Downloads a file from the API (needs the login token, so a plain link would not work). */
+async function downloadFile(path, fileName) {
+  setLoading(1);
+  try {
+    const res = await fetch('/api' + path, { headers: { Authorization: 'Bearer ' + localStorage.getItem('om_token') } });
+    if (res.status === 401) { logout(); throw new Error('Please log in again.'); }
+    if (!res.ok) { let d = {}; try { d = await res.json(); } catch { /* not json */ } throw new Error(d.error || 'Download failed.'); }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = url; a.download = fileName || 'notes'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } finally { setLoading(-1); }
+}
+const fileSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
 function toast(message, type = 'success') {
   let wrap = $('.toast-wrap');
   if (!wrap) { wrap = document.createElement('div'); wrap.className = 'toast-wrap'; document.body.appendChild(wrap); }
