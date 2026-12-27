@@ -1,17 +1,25 @@
-const fs = require('fs');
 const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
+const fs = require('fs');
+const { AsyncLocalStorage } = require('async_hooks');
+const { createClient } = require('@libsql/client');
 const bcrypt = require('bcryptjs');
 
-const dataDir = path.join(__dirname, '..', 'data');
-fs.mkdirSync(dataDir, { recursive: true });
-const dbFile = path.join(dataDir, 'omclasses.db');
-const isNew = !fs.existsSync(dbFile);
+/*
+ * Database: Turso (libSQL, SQLite-compatible).
+ *   Production (Vercel): set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.
+ *   Local development: without TURSO_DATABASE_URL the same code uses the local file data/omclasses.db.
+ */
+function localUrl() {
+  const dir = path.join(__dirname, '..', 'data');
+  fs.mkdirSync(dir, { recursive: true });
+  return 'file:' + path.join(dir, 'omclasses.db').replace(/\\/g, '/');
+}
+const client = createClient({
+  url: process.env.TURSO_DATABASE_URL || localUrl(),
+  authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+});
 
-const db = new DatabaseSync(dbFile);
-db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
-
-db.exec(`
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -160,63 +168,48 @@ CREATE INDEX IF NOT EXISTS idx_extra_batch ON extra_classes(batch_id, date);
 CREATE INDEX IF NOT EXISTS idx_syllabus_batch ON syllabus(batch_id, subject_id);
 CREATE INDEX IF NOT EXISTS idx_fees_student ON fees(student_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_batch ON attendance(batch_id, date);
-`);
+`;
 
-// Migration: databases created before NEET was added only allow school/foundation/jee.
-// SQLite cannot change a CHECK constraint, so the batches table is rebuilt (foreign keys off so nothing cascades).
-{
-  const def = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='batches'").get();
-  if (def && !def.sql.includes("'neet'")) {
-    db.exec('PRAGMA foreign_keys = OFF');
-    db.exec('BEGIN');
-    try {
-      db.exec(def.sql.replace('CREATE TABLE batches', 'CREATE TABLE batches_new').replace("'jee')", "'jee','neet')"));
-      db.exec('INSERT INTO batches_new SELECT * FROM batches; DROP TABLE batches; ALTER TABLE batches_new RENAME TO batches;');
-      db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
-    console.log('Database updated: NEET program added.');
-  }
-}
-
-// Migration: batch fee can be per month or per year.
-if (!db.prepare('PRAGMA table_info(batches)').all().some((c) => c.name === 'fee_period')) {
-  db.exec("ALTER TABLE batches ADD COLUMN fee_period TEXT NOT NULL DEFAULT 'yearly' CHECK (fee_period IN ('monthly','yearly'))");
-}
-
-// Migration: online self-registration (pending accounts waiting for admin approval).
-if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pending')) {
-  db.exec('ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0');
-}
-
-/** Converts undefined / empty strings to null so node:sqlite accepts them. */
+/** Converts undefined / empty strings to null so the driver accepts them. */
 function clean(v) {
-  return v === undefined || v === '' ? null : v;
+  return v === undefined || v === '' ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v;
 }
 
-function run(sql, ...params) {
-  return db.prepare(sql).run(...params.map(clean));
+// Queries inside tx() automatically run on the open transaction.
+const txStore = new AsyncLocalStorage();
+function exec(sql, params) {
+  return (txStore.getStore() || client).execute({ sql, args: params.map(clean) });
 }
-function get(sql, ...params) {
-  return db.prepare(sql).get(...params.map(clean));
+const toObjects = (r) => r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c, row[i]])));
+
+async function run(sql, ...params) {
+  const r = await exec(sql, params);
+  return { changes: r.rowsAffected, lastInsertRowid: r.lastInsertRowid === undefined ? undefined : Number(r.lastInsertRowid) };
 }
-function all(sql, ...params) {
-  return db.prepare(sql).all(...params.map(clean));
+async function get(sql, ...params) {
+  return toObjects(await exec(sql, params))[0];
 }
-function tx(fn) {
-  db.exec('BEGIN');
+async function all(sql, ...params) {
+  return toObjects(await exec(sql, params));
+}
+async function tx(fn) {
+  if (txStore.getStore()) return fn(); // already inside a transaction
+  const t = await client.transaction('write');
   try {
-    const r = fn();
-    db.exec('COMMIT');
-    return r;
+    const result = await txStore.run(t, fn);
+    await t.commit();
+    return result;
   } catch (e) {
-    db.exec('ROLLBACK');
+    await t.rollback().catch(() => {});
     throw e;
+  } finally {
+    t.close();
   }
 }
 
-function nextReceiptNo() {
+async function nextReceiptNo() {
   const year = new Date().getFullYear();
-  const row = get("SELECT COALESCE(MAX(CAST(substr(receipt_no, 8) AS INTEGER)), 0) AS n FROM payments WHERE receipt_no LIKE ?", `OM${year}-%`);
+  const row = await get("SELECT COALESCE(MAX(CAST(substr(receipt_no, 8) AS INTEGER)), 0) AS n FROM payments WHERE receipt_no LIKE ?", `OM${year}-%`);
   return `OM${year}-${String(row.n + 1).padStart(5, '0')}`;
 }
 
@@ -226,9 +219,9 @@ function nextReceiptNo() {
  * e.g. 26SL0001 = first School Level student admitted in 2026.
  */
 const LEVEL_CODES = { school: 'SL', foundation: 'FL', jee: 'JL', neet: 'NL' };
-function generateUsername(program, year = new Date().getFullYear()) {
+async function generateUsername(program, year = new Date().getFullYear()) {
   const prefix = String(Number(year) % 100).padStart(2, '0') + (LEVEL_CODES[program] || 'SL');
-  const row = get("SELECT MAX(CAST(substr(username, 5) AS INTEGER)) n FROM users WHERE username GLOB ?", prefix + '[0-9]*');
+  const row = await get("SELECT MAX(CAST(substr(username, 5) AS INTEGER)) n FROM users WHERE username GLOB ?", prefix + '[0-9]*');
   return prefix + String((row.n || 0) + 1).padStart(4, '0');
 }
 
@@ -248,8 +241,8 @@ const FEE_PLANS = { monthly: ['session', 'month', 'none'], yearly: ['full', 'two
  *   Yearly batches:  'full' = one payment, 'two' / 'three' = equal installments.
  *   'none' creates nothing. Returns the number of invoices created.
  */
-function createEnrollmentFees(studentId, plan, startDate) {
-  const b = get('SELECT b.* FROM students s JOIN batches b ON b.id = s.batch_id WHERE s.user_id = ?', studentId);
+async function createEnrollmentFees(studentId, plan, startDate) {
+  const b = await get('SELECT b.* FROM students s JOIN batches b ON b.id = s.batch_id WHERE s.user_id = ?', studentId);
   if (!b || !(b.annual_fee > 0)) return 0;
   if (!FEE_PLANS[b.fee_period].includes(plan)) plan = FEE_PLANS[b.fee_period][0];
   if (plan === 'none') return 0;
@@ -276,43 +269,105 @@ function createEnrollmentFees(studentId, plan, startDate) {
       items.push([title, amount, i === 0 ? firstDue : shiftDate(start, { months: Math.max(i, Math.round((span / n) * i)) })]);
     }
   }
-  for (const [title, amount, due] of items) run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', studentId, title, amount, due);
+  for (const [title, amount, due] of items) await run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', studentId, title, amount, due);
   return items.length;
 }
 
-function recordPayment({ feeId, studentId, amount, method, txnId, note }) {
-  return tx(() => {
-    const receipt = nextReceiptNo();
-    const r = run(
+async function recordPayment({ feeId, studentId, amount, method, txnId, note }) {
+  return tx(async () => {
+    const receipt = await nextReceiptNo();
+    const r = await run(
       'INSERT INTO payments (fee_id, student_id, amount, method, txn_id, receipt_no, note) VALUES (?,?,?,?,?,?,?)',
       feeId, studentId, amount, method, txnId, receipt, note
     );
-    run("UPDATE fees SET status='paid' WHERE id=?", feeId);
-    return { id: Number(r.lastInsertRowid), receipt_no: receipt };
+    await run("UPDATE fees SET status='paid' WHERE id=?", feeId);
+    return { id: r.lastInsertRowid, receipt_no: receipt };
   });
 }
 
-// ---------- Seeding ----------
-function seed() {
-  for (const s of ['Physics', 'Chemistry', 'Mathematics', 'Biology']) {
-    run('INSERT OR IGNORE INTO subjects (name) VALUES (?)', s);
-  }
-  // Older databases: school batch descriptions now mention ICSE and Biology.
-  run("UPDATE batches SET description = replace(description, 'CBSE / State board Physics, Chemistry & Maths', 'CBSE / ICSE / State board Physics, Chemistry, Maths & Biology') WHERE program = 'school'");
+// ---------- Deleting with related records ----------
+// Related rows are removed explicitly so deletes work the same on every connection.
+async function deleteStudent(uid) {
+  await tx(async () => {
+    for (const t of ['student_progress', 'attendance', 'results', 'payment_orders', 'payments', 'fees']) {
+      await run(`DELETE FROM ${t} WHERE student_id=?`, uid);
+    }
+    await run('DELETE FROM students WHERE user_id=?', uid);
+    await run("DELETE FROM users WHERE id=? AND role='student'", uid);
+  });
+}
+async function deleteBatch(bid) {
+  await tx(async () => {
+    await run('DELETE FROM student_progress WHERE syllabus_id IN (SELECT id FROM syllabus WHERE batch_id=?)', bid);
+    await run('DELETE FROM results WHERE test_id IN (SELECT id FROM tests WHERE batch_id=?)', bid);
+    for (const t of ['syllabus', 'timetable', 'extra_classes', 'tests', 'attendance', 'announcements']) {
+      await run(`DELETE FROM ${t} WHERE batch_id=?`, bid);
+    }
+    await run('UPDATE students SET batch_id=NULL WHERE batch_id=?', bid);
+    await run('DELETE FROM batches WHERE id=?', bid);
+  });
+}
+async function deleteSubject(sid) {
+  await tx(async () => {
+    await run('DELETE FROM student_progress WHERE syllabus_id IN (SELECT id FROM syllabus WHERE subject_id=?)', sid);
+    await run('DELETE FROM syllabus WHERE subject_id=?', sid);
+    for (const t of ['timetable', 'extra_classes', 'tests']) await run(`UPDATE ${t} SET subject_id=NULL WHERE subject_id=?`, sid);
+    await run('DELETE FROM subjects WHERE id=?', sid);
+  });
+}
+async function deleteSyllabusItem(id) {
+  await tx(async () => {
+    await run('DELETE FROM student_progress WHERE syllabus_id=?', id);
+    await run('DELETE FROM syllabus WHERE id=?', id);
+  });
+}
+async function deleteTest(id) {
+  await tx(async () => {
+    await run('DELETE FROM results WHERE test_id=?', id);
+    await run('DELETE FROM tests WHERE id=?', id);
+  });
+}
+async function deleteFee(id) {
+  await tx(async () => {
+    await run('DELETE FROM payment_orders WHERE fee_id=?', id);
+    await run('UPDATE payments SET fee_id=NULL WHERE fee_id=?', id);
+    await run('DELETE FROM fees WHERE id=?', id);
+  });
+}
 
-  const admin = get("SELECT id FROM users WHERE role='admin' LIMIT 1");
-  if (!admin) {
+// ---------- Setup: tables, migrations, first admin, demo data ----------
+async function hasColumn(table, column) {
+  return (await all(`PRAGMA table_info(${table})`)).some((c) => c.name === column);
+}
+
+async function init() {
+  await client.executeMultiple(SCHEMA);
+
+  // Migrations for databases created by older versions.
+  if (!(await hasColumn('batches', 'fee_period'))) {
+    await client.execute("ALTER TABLE batches ADD COLUMN fee_period TEXT NOT NULL DEFAULT 'yearly' CHECK (fee_period IN ('monthly','yearly'))");
+  }
+  if (!(await hasColumn('users', 'pending'))) {
+    await client.execute('ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0');
+  }
+
+  for (const s of ['Physics', 'Chemistry', 'Mathematics', 'Biology']) {
+    await run('INSERT OR IGNORE INTO subjects (name) VALUES (?)', s);
+  }
+
+  const isEmpty = !(await get('SELECT id FROM batches LIMIT 1')) && !(await get("SELECT id FROM users WHERE role='student' LIMIT 1"));
+
+  if (!(await get("SELECT id FROM users WHERE role='admin' LIMIT 1"))) {
     const username = process.env.ADMIN_USERNAME || 'admin';
     const password = process.env.ADMIN_PASSWORD || 'OmAdmin@123';
-    run(
-      "INSERT INTO users (name, username, password_hash, role) VALUES (?,?,?, 'admin')",
-      'Administrator', username, bcrypt.hashSync(password, 10)
-    );
+    await run("INSERT INTO users (name, username, password_hash, role) VALUES (?,?,?, 'admin')", 'Administrator', username, bcrypt.hashSync(password, 10));
     console.log(`Created admin account "${username}" (password from ADMIN_PASSWORD / README).`);
   }
 
-  if (!isNew || process.env.SEED_DEMO === 'false') return;
+  if (isEmpty && process.env.SEED_DEMO !== 'false') await seedDemo();
+}
 
+async function seedDemo() {
   const session = '2026-27';
   const batchDefs = [];
   for (let c = 6; c <= 12; c++) batchDefs.push([`Class ${c} - School`, 'school', c, 1500, `CBSE / ICSE / State board Physics, Chemistry, Maths & Biology for Class ${c}.`]);
@@ -324,10 +379,10 @@ function seed() {
   batchDefs.push(['Class 12 - NEET', 'neet', 12, 70000, 'NEET (UG) preparation with Physics, Chemistry & Biology, second year.']);
   const batchIds = {};
   for (const [name, program, cls, fee, desc] of batchDefs) {
-    const r = run('INSERT INTO batches (name, program, class_level, session, annual_fee, fee_period, description) VALUES (?,?,?,?,?,?,?)', name, program, cls, session, fee, program === 'school' ? 'monthly' : 'yearly', desc);
+    const r = await run('INSERT INTO batches (name, program, class_level, session, annual_fee, fee_period, description) VALUES (?,?,?,?,?,?,?)', name, program, cls, session, fee, program === 'school' ? 'monthly' : 'yearly', desc);
     batchIds[name] = Number(r.lastInsertRowid);
   }
-  const subj = Object.fromEntries(all('SELECT id, name FROM subjects').map((s) => [s.name, s.id]));
+  const subj = Object.fromEntries((await all('SELECT id, name FROM subjects')).map((s) => [s.name, s.id]));
 
   const syllabi = {
     'Class 11 - IIT JEE': {
@@ -354,11 +409,11 @@ function seed() {
   };
   for (const [batchName, bySubject] of Object.entries(syllabi)) {
     for (const [sName, chapters] of Object.entries(bySubject)) {
-      chapters.forEach((ch, i) => {
+      for (const [i, ch] of chapters.entries()) {
         const status = i < 2 ? 'completed' : i === 2 ? 'ongoing' : 'pending';
-        run('INSERT INTO syllabus (batch_id, subject_id, chapter, sort_order, status, completed_date) VALUES (?,?,?,?,?,?)',
+        await run('INSERT INTO syllabus (batch_id, subject_id, chapter, sort_order, status, completed_date) VALUES (?,?,?,?,?,?)',
           batchIds[batchName], subj[sName], ch, i + 1, status, status === 'completed' ? '2026-11-15' : null);
-      });
+      }
     }
   }
 
@@ -372,34 +427,39 @@ function seed() {
     [6, '10:00', '13:00', 'Physics', 'Weekly Test'],
   ];
   for (const [d, s, e, sub, t] of slots) {
-    run('INSERT INTO timetable (batch_id, day, start_time, end_time, subject_id, teacher, room) VALUES (?,?,?,?,?,?,?)', jee11, d, s, e, subj[sub], t, 'Room 1');
+    await run('INSERT INTO timetable (batch_id, day, start_time, end_time, subject_id, teacher, room) VALUES (?,?,?,?,?,?,?)', jee11, d, s, e, subj[sub], t, 'Room 1');
   }
 
-  const stu = run(
+  const stu = await run(
     "INSERT INTO users (name, username, password_hash, role, phone, email) VALUES (?,?,?, 'student', ?, ?)",
     'Demo Student', '26JL0001', bcrypt.hashSync('Student@123', 10), '9000000000', 'student1@example.com'
   );
   const sid = Number(stu.lastInsertRowid);
-  run('INSERT INTO students (user_id, batch_id, roll_no, parent_name, parent_phone, joined_on) VALUES (?,?,?,?,?,?)', sid, jee11, 'JEE11-001', 'Demo Parent', '9000000001', '2026-04-01');
-  run('INSERT INTO fees (student_id, title, amount, due_date, status) VALUES (?,?,?,?,?)', sid, 'Installment 1 (Apr)', 40000, '2026-04-10', 'paid');
-  run('INSERT INTO payments (fee_id, student_id, amount, method, txn_id, receipt_no) VALUES (1, ?, 40000, ?, ?, ?)', sid, 'cash', null, 'OM2026-00001');
-  run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', sid, 'Installment 2 (Aug)', 40000, '2026-08-10');
-  run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', sid, 'Installment 3 (Dec)', 40000, '2026-12-10');
+  await run('INSERT INTO students (user_id, batch_id, roll_no, parent_name, parent_phone, joined_on) VALUES (?,?,?,?,?,?)', sid, jee11, 'JEE11-001', 'Demo Parent', '9000000001', '2026-04-01');
+  const f1 = await run('INSERT INTO fees (student_id, title, amount, due_date, status) VALUES (?,?,?,?,?)', sid, 'Installment 1 (Apr)', 40000, '2026-04-10', 'paid');
+  await run('INSERT INTO payments (fee_id, student_id, amount, method, txn_id, receipt_no) VALUES (?, ?, 40000, ?, ?, ?)', Number(f1.lastInsertRowid), sid, 'cash', null, 'OM2026-00001');
+  await run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', sid, 'Installment 2 (Aug)', 40000, '2026-08-10');
+  await run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', sid, 'Installment 3 (Dec)', 40000, '2026-12-10');
 
-  run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)', 'Welcome to Om Classes!', 'The new session has started. Check your timetable and syllabus on the portal.', null);
-  run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)', 'Weekly test on Saturday', 'Syllabus: Kinematics and Laws of Motion. Reporting time 9:45 AM.', jee11);
+  await run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)', 'Welcome to Om Classes!', 'The new session has started. Check your timetable and syllabus on the portal.', null);
+  await run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)', 'Weekly test on Saturday', 'Syllabus: Kinematics and Laws of Motion. Reporting time 9:45 AM.', jee11);
 
-  const t = run('INSERT INTO tests (batch_id, subject_id, name, date, max_marks) VALUES (?,?,?,?,?)', jee11, subj.Physics, 'Physics Unit Test 1', '2026-11-20', 100);
-  run('INSERT INTO results (test_id, student_id, marks, remarks) VALUES (?,?,?,?)', Number(t.lastInsertRowid), sid, 78, 'Good work');
+  const t = await run('INSERT INTO tests (batch_id, subject_id, name, date, max_marks) VALUES (?,?,?,?,?)', jee11, subj.Physics, 'Physics Unit Test 1', '2026-11-20', 100);
+  await run('INSERT INTO results (test_id, student_id, marks, remarks) VALUES (?,?,?,?)', Number(t.lastInsertRowid), sid, 78, 'Good work');
 
   const today = new Date();
   for (let i = 1; i <= 10; i++) {
     const d = new Date(today); d.setDate(d.getDate() - i);
     if (d.getDay() === 0) continue;
-    run('INSERT OR IGNORE INTO attendance (student_id, batch_id, date, status) VALUES (?,?,?,?)', sid, jee11, d.toISOString().slice(0, 10), i === 4 ? 'A' : 'P');
+    await run('INSERT OR IGNORE INTO attendance (student_id, batch_id, date, status) VALUES (?,?,?,?)', sid, jee11, d.toISOString().slice(0, 10), i === 4 ? 'A' : 'P');
   }
   console.log('Seeded demo data (demo student: 26JL0001).');
 }
-seed();
 
-module.exports = { db, run, get, all, tx, recordPayment, generateUsername, LEVEL_CODES, createEnrollmentFees };
+// Started once per process (or per serverless cold start); requests wait for it.
+const ready = init();
+
+module.exports = {
+  client, ready, run, get, all, tx, recordPayment, generateUsername, LEVEL_CODES, createEnrollmentFees,
+  deleteStudent, deleteBatch, deleteSubject, deleteSyllabusItem, deleteTest, deleteFee,
+};

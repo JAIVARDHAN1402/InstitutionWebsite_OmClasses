@@ -1,7 +1,7 @@
 # Om Classes — Institute Website
 
 A full-stack website for Om Classes with a public site, an **Admin portal** and a **Student portal**.
-Red and black theme. Built with Node.js + Express, the built-in SQLite database (`node:sqlite`) and plain HTML/CSS/JS, so there is no build step.
+Red and black theme. Built with Node.js + Express, a SQLite database (Turso in production, a local file in development) and plain HTML/CSS/JS, so there is no build step. Deploys to Vercel.
 
 Programs supported:
 - **School**: Class 6–12, CBSE / ICSE / State board (Physics, Chemistry, Maths, Biology)
@@ -11,7 +11,7 @@ Programs supported:
 
 ## Run it
 
-Requires **Node.js 22.13 or newer**.
+Requires **Node.js 20 or newer**. Locally the data is kept in `data/omclasses.db`; no database setup is needed.
 
 ```powershell
 npm install
@@ -76,24 +76,45 @@ The server creates a Razorpay order, opens Razorpay Checkout, and only marks the
 
 ## Configuration (`.env`)
 
-See `.env.example`. Main settings: `PORT`, `JWT_SECRET` (set a long random value in production), `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `SEED_DEMO`, the Razorpay keys, and `DEMO_PAYMENTS`.
+See `.env.example`. Main settings: `PORT`, `JWT_SECRET` (set a long random value in production), `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `SEED_DEMO`, the Razorpay keys, `DEMO_PAYMENTS` and `SHOW_DEMO_LOGINS`.
+
+## Deploy to Vercel (with Turso)
+
+Vercel does not keep files, so the live site stores its data in **Turso**, a hosted SQLite-compatible database (free plan available).
+
+1. **Create the Turso database.** Sign up at turso.tech, create a database (pick the region closest to India, e.g. Mumbai), then copy its **Database URL** (`libsql://...`) and create a **database token**.
+2. **Copy your existing data (optional).** Put `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in `.env`, then run `npm run migrate:turso`. This copies everything from `data/omclasses.db` into Turso and **replaces** whatever is in Turso. Afterwards remove the two lines from `.env` again if you want local development to keep using the local file. Skip this step to start the live site with demo data instead.
+3. **Import the project in Vercel.** At vercel.com, choose *Add New → Project*, import this GitHub repository and keep the default settings (`vercel.json` is already set up).
+4. **Add environment variables** in *Project → Settings → Environment Variables*:
+   - `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`
+   - `JWT_SECRET`: a long random string (required)
+   - `ADMIN_PASSWORD`: used only if Turso has no admin yet
+   - `SHOW_DEMO_LOGINS=false`, `DEMO_PAYMENTS=false`
+   - `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` when you are ready for real payments
+5. **Deploy.** Every push to `main` on GitHub then redeploys the site automatically.
+
+On the first request the app creates the tables in Turso itself.
 
 ## Data and backups
 
-All data is in `data/omclasses.db`. To back up, copy the `data/` folder. To start fresh, stop the server and delete `data/`. To start with no demo data, set `SEED_DEMO=false` before the first run.
+Locally all data is in `data/omclasses.db`: to back up, copy the `data/` folder. On the live site the data is in Turso: use Turso's dashboard or CLI (`turso db shell <name> .dump > backup.sql`) to back it up. To start with no demo data, set `SEED_DEMO=false` before the first run.
 
 ## Before going live
 
 - Put your real address, phone number and office hours in `public/index.html` (Contact section).
 - Set `JWT_SECRET`, change the admin password, and delete or deactivate the demo student.
 - Set `SHOW_DEMO_LOGINS=false` in `.env` so the demo login details are no longer shown on the login page.
-- Run it behind HTTPS (for example on a VPS with Nginx, or a host such as Render or Railway that has a persistent disk for `data/`).
+- Deploy it on Vercel with Turso (see above). Vercel provides HTTPS automatically.
 
 ## Project structure
 
 ```
-server.js              Express app entry
-src/db.js              Database schema, helpers, first-run seed data
+server.js              Local server (npm start)
+api/index.js           Vercel serverless entry
+vercel.json            Vercel settings
+src/app.js             Express app (shared by both)
+src/db.js              Database (Turso / local file), schema, helpers, seed data
+scripts/migrate-to-turso.js  Copies local data into Turso
 src/auth.js            Login tokens and role checks
 src/payments.js        Razorpay integration
 src/routes/public.js   Login, enquiry form, config
