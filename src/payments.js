@@ -1,0 +1,30 @@
+const crypto = require('crypto');
+
+const KEY_ID = process.env.RAZORPAY_KEY_ID || '';
+const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
+
+const razorpayEnabled = Boolean(KEY_ID && KEY_SECRET);
+const demoEnabled = !razorpayEnabled && process.env.DEMO_PAYMENTS !== 'false';
+
+async function createOrder(amountRupees, receipt) {
+  const res = await fetch('https://api.razorpay.com/v1/orders', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Basic ' + Buffer.from(`${KEY_ID}:${KEY_SECRET}`).toString('base64'),
+    },
+    body: JSON.stringify({ amount: Math.round(amountRupees * 100), currency: 'INR', receipt }),
+  });
+  if (!res.ok) throw new Error('Could not create payment order: ' + (await res.text()));
+  return res.json();
+}
+
+function verifySignature(orderId, paymentId, signature) {
+  if (!orderId || !paymentId || !signature) return false;
+  const expected = crypto.createHmac('sha256', KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(signature));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+module.exports = { razorpayEnabled, demoEnabled, KEY_ID, createOrder, verifySignature };

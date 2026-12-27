@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Login | Om Classes</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <a href="/" class="logo" style="justify-content:center;margin-bottom:1.4rem"><span class="logo-mark">ॐ</span> Om <span class="red">Classes</span></a>
+      <div class="tabs">
+        <button type="button" data-role="student" class="active">Student</button>
+        <button type="button" data-role="admin">Admin</button>
+      </div>
+      <form id="loginForm">
+        <div id="msg"></div>
+        <div class="field"><label>Username</label><input name="username" autocomplete="username" required /></div>
+        <div class="field"><label>Password</label><input name="password" type="password" autocomplete="current-password" required /></div>
+        <button class="btn" style="width:100%" type="submit" id="submitBtn">Login as Student</button>
+      </form>
+      <div id="demoLogins" class="hidden" style="margin-top:1.2rem;border:1px dashed rgba(225,29,46,.5);background:var(--red-soft);border-radius:10px;padding:.9rem 1rem">
+        <div style="font-weight:700;font-size:.85rem;margin-bottom:.5rem">🔑 Demo login details <span class="muted" style="font-weight:400">(click to fill)</span></div>
+        <div id="demoList"></div>
+      </div>
+      <p style="text-align:center;margin-top:1.2rem">New student? <a href="/register"><b>Register here</b></a></p>
+      <p class="muted" style="text-align:center;font-size:.85rem">Forgot password? Contact the Om Classes office.</p>
+      <p style="text-align:center;font-size:.85rem"><a href="/">← Back to website</a></p>
+    </div>
+  </div>
+  <script>
+    let role = 'student';
+    const btn = document.getElementById('submitBtn');
+    document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => {
+      document.querySelectorAll('.tabs button').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active'); role = b.dataset.role;
+      btn.textContent = 'Login as ' + (role === 'admin' ? 'Admin' : 'Student');
+    }));
+
+    // Demo credentials (turned off with SHOW_DEMO_LOGINS=false in .env).
+    fetch('/api/config').then((r) => r.json()).then(({ demoLogins = [] }) => {
+      if (!demoLogins.length) return;
+      const list = document.getElementById('demoList');
+      demoLogins.forEach((d) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'btn dark sm';
+        row.style.cssText = 'width:100%;justify-content:space-between;margin-bottom:.4rem;font-weight:500';
+        const left = document.createElement('b'); left.textContent = d.label;
+        const right = document.createElement('span'); right.className = 'muted'; right.textContent = `${d.username} / ${d.password}`;
+        row.append(left, right);
+        row.onclick = () => {
+          document.querySelector(`.tabs button[data-role="${d.role}"]`).click();
+          document.querySelector('[name=username]').value = d.username;
+          document.querySelector('[name=password]').value = d.password;
+        };
+        list.appendChild(row);
+      });
+      document.getElementById('demoLogins').classList.remove('hidden');
+    }).catch(() => {});
+
+    // Already logged in? Go straight to the portal.
+    const saved = JSON.parse(localStorage.getItem('om_user') || 'null');
+    if (saved && localStorage.getItem('om_token')) location.href = saved.role === 'admin' ? '/admin' : '/student';
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('msg');
+      msg.innerHTML = ''; btn.disabled = true;
+      try {
+        const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        if (data.user.role !== role) throw new Error(`This is a${data.user.role === 'admin' ? 'n admin' : ' student'} account. Use the ${data.user.role === 'admin' ? 'Admin' : 'Student'} tab.`);
+        localStorage.setItem('om_token', data.token);
+        localStorage.setItem('om_user', JSON.stringify(data.user));
+        location.href = data.user.role === 'admin' ? '/admin' : '/student';
+      } catch (err) {
+        const d = document.createElement('div'); d.className = 'alert error'; d.textContent = err.message || 'Login failed.'; msg.appendChild(d);
+      } finally { btn.disabled = false; }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,405 @@
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+const bcrypt = require('bcryptjs');
+
+const dataDir = path.join(__dirname, '..', 'data');
+fs.mkdirSync(dataDir, { recursive: true });
+const dbFile = path.join(dataDir, 'omclasses.db');
+const isNew = !fs.existsSync(dbFile);
+
+const db = new DatabaseSync(dbFile);
+db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin','student')),
+  phone TEXT,
+  email TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  pending INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  program TEXT NOT NULL CHECK (program IN ('school','foundation','jee','neet')),
+  class_level INTEGER NOT NULL CHECK (class_level BETWEEN 6 AND 12),
+  session TEXT,
+  annual_fee REAL NOT NULL DEFAULT 0,
+  fee_period TEXT NOT NULL DEFAULT 'yearly' CHECK (fee_period IN ('monthly','yearly')),
+  description TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS subjects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS students (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  batch_id INTEGER REFERENCES batches(id) ON DELETE SET NULL,
+  roll_no TEXT,
+  parent_name TEXT,
+  parent_phone TEXT,
+  address TEXT,
+  dob TEXT,
+  joined_on TEXT
+);
+CREATE TABLE IF NOT EXISTS syllabus (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  chapter TEXT NOT NULL,
+  topic TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','ongoing','completed')),
+  planned_date TEXT,
+  completed_date TEXT,
+  notes TEXT
+);
+CREATE TABLE IF NOT EXISTS student_progress (
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  syllabus_id INTEGER NOT NULL REFERENCES syllabus(id) ON DELETE CASCADE,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (student_id, syllabus_id)
+);
+CREATE TABLE IF NOT EXISTS timetable (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 7),
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  teacher TEXT,
+  room TEXT,
+  note TEXT
+);
+CREATE TABLE IF NOT EXISTS announcements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  body TEXT,
+  batch_id INTEGER REFERENCES batches(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS fees (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  amount REAL NOT NULL CHECK (amount > 0),
+  due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'due' CHECK (status IN ('due','paid','waived')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fee_id INTEGER REFERENCES fees(id) ON DELETE SET NULL,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  method TEXT NOT NULL,
+  txn_id TEXT,
+  receipt_no TEXT UNIQUE,
+  note TEXT,
+  paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS payment_orders (
+  order_id TEXT PRIMARY KEY,
+  fee_id INTEGER NOT NULL REFERENCES fees(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS attendance (
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('P','A','L')),
+  PRIMARY KEY (student_id, date)
+);
+CREATE TABLE IF NOT EXISTS tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  date TEXT,
+  max_marks REAL NOT NULL CHECK (max_marks > 0)
+);
+CREATE TABLE IF NOT EXISTS results (
+  test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  marks REAL,
+  remarks TEXT,
+  PRIMARY KEY (test_id, student_id)
+);
+CREATE TABLE IF NOT EXISTS enquiries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT,
+  class_interest TEXT,
+  message TEXT,
+  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','contacted','admitted','closed')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS extra_classes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  teacher TEXT,
+  room TEXT,
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_extra_batch ON extra_classes(batch_id, date);
+CREATE INDEX IF NOT EXISTS idx_syllabus_batch ON syllabus(batch_id, subject_id);
+CREATE INDEX IF NOT EXISTS idx_fees_student ON fees(student_id);
+CREATE INDEX IF NOT EXISTS idx_attendance_batch ON attendance(batch_id, date);
+`);
+
+// Migration: databases created before NEET was added only allow school/foundation/jee.
+// SQLite cannot change a CHECK constraint, so the batches table is rebuilt (foreign keys off so nothing cascades).
+{
+  const def = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='batches'").get();
+  if (def && !def.sql.includes("'neet'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec('BEGIN');
+    try {
+      db.exec(def.sql.replace('CREATE TABLE batches', 'CREATE TABLE batches_new').replace("'jee')", "'jee','neet')"));
+      db.exec('INSERT INTO batches_new SELECT * FROM batches; DROP TABLE batches; ALTER TABLE batches_new RENAME TO batches;');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
+    console.log('Database updated: NEET program added.');
+  }
+}
+
+// Migration: batch fee can be per month or per year.
+if (!db.prepare('PRAGMA table_info(batches)').all().some((c) => c.name === 'fee_period')) {
+  db.exec("ALTER TABLE batches ADD COLUMN fee_period TEXT NOT NULL DEFAULT 'yearly' CHECK (fee_period IN ('monthly','yearly'))");
+}
+
+// Migration: online self-registration (pending accounts waiting for admin approval).
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pending')) {
+  db.exec('ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0');
+}
+
+/** Converts undefined / empty strings to null so node:sqlite accepts them. */
+function clean(v) {
+  return v === undefined || v === '' ? null : v;
+}
+
+function run(sql, ...params) {
+  return db.prepare(sql).run(...params.map(clean));
+}
+function get(sql, ...params) {
+  return db.prepare(sql).get(...params.map(clean));
+}
+function all(sql, ...params) {
+  return db.prepare(sql).all(...params.map(clean));
+}
+function tx(fn) {
+  db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+function nextReceiptNo() {
+  const year = new Date().getFullYear();
+  const row = get("SELECT COALESCE(MAX(CAST(substr(receipt_no, 8) AS INTEGER)), 0) AS n FROM payments WHERE receipt_no LIKE ?", `OM${year}-%`);
+  return `OM${year}-${String(row.n + 1).padStart(5, '0')}`;
+}
+
+/**
+ * Student usernames are created automatically as XXYYNNNN:
+ *   XX = admission year (2 digits), YY = level code, NNNN = running number for that year + level.
+ * e.g. 26SL0001 = first School Level student admitted in 2026.
+ */
+const LEVEL_CODES = { school: 'SL', foundation: 'FL', jee: 'JL', neet: 'NL' };
+function generateUsername(program, year = new Date().getFullYear()) {
+  const prefix = String(Number(year) % 100).padStart(2, '0') + (LEVEL_CODES[program] || 'SL');
+  const row = get("SELECT MAX(CAST(substr(username, 5) AS INTEGER)) n FROM users WHERE username GLOB ?", prefix + '[0-9]*');
+  return prefix + String((row.n || 0) + 1).padStart(4, '0');
+}
+
+// ---------- Enrollment fees ----------
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function shiftDate(dateStr, { days = 0, months = 0 } = {}) {
+  const d = new Date(dateStr + 'T00:00:00');
+  d.setMonth(d.getMonth() + months);
+  d.setDate(d.getDate() + days);
+  return isoDate(d);
+}
+const FEE_PLANS = { monthly: ['session', 'month', 'none'], yearly: ['full', 'two', 'three', 'none'] };
+
+/**
+ * Creates fee invoices for a student from their batch fee.
+ *   Monthly batches: 'session' = every month until March (end of session), 'month' = joining month only.
+ *   Yearly batches:  'full' = one payment, 'two' / 'three' = equal installments.
+ *   'none' creates nothing. Returns the number of invoices created.
+ */
+function createEnrollmentFees(studentId, plan, startDate) {
+  const b = get('SELECT b.* FROM students s JOIN batches b ON b.id = s.batch_id WHERE s.user_id = ?', studentId);
+  if (!b || !(b.annual_fee > 0)) return 0;
+  if (!FEE_PLANS[b.fee_period].includes(plan)) plan = FEE_PLANS[b.fee_period][0];
+  if (plan === 'none') return 0;
+  const start = /^\d{4}-\d\d-\d\d$/.test(startDate || '') ? startDate : isoDate(new Date());
+  const firstDue = shiftDate(start, { days: 7 });
+  const items = [];
+  if (b.fee_period === 'monthly') {
+    const s = new Date(start + 'T00:00:00');
+    // Session runs April to March: count months from the joining month up to the next March.
+    const months = plan === 'month' ? 1 : ((2 - s.getMonth() + 12) % 12) + 1;
+    for (let i = 0; i < months; i++) {
+      const m = new Date(s.getFullYear(), s.getMonth() + i, 1);
+      const label = m.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+      items.push([`Monthly fee - ${label}`, b.annual_fee, i === 0 ? firstDue : isoDate(new Date(m.getFullYear(), m.getMonth(), 10))]);
+    }
+  } else {
+    const n = plan === 'three' ? 3 : plan === 'two' ? 2 : 1;
+    // Spread installments over the months left in the session (April to March).
+    const span = ((2 - new Date(start + 'T00:00:00').getMonth() + 12) % 12) + 1;
+    const part = Math.floor(b.annual_fee / n);
+    for (let i = 0; i < n; i++) {
+      const amount = i === n - 1 ? b.annual_fee - part * (n - 1) : part;
+      const title = n === 1 ? `Annual fee${b.session ? ' ' + b.session : ''}` : `Installment ${i + 1} of ${n}${b.session ? ' (' + b.session + ')' : ''}`;
+      items.push([title, amount, i === 0 ? firstDue : shiftDate(start, { months: Math.max(i, Math.round((span / n) * i)) })]);
+    }
+  }
+  for (const [title, amount, due] of items) run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', studentId, title, amount, due);
+  return items.length;
+}
+
+function recordPayment({ feeId, studentId, amount, method, txnId, note }) {
+  return tx(() => {
+    const receipt = nextReceiptNo();
+    const r = run(
+      'INSERT INTO payments (fee_id, student_id, amount, method, txn_id, receipt_no, note) VALUES (?,?,?,?,?,?,?)',
+      feeId, studentId, amount, method, txnId, receipt, note
+    );
+    run("UPDATE fees SET status='paid' WHERE id=?", feeId);
+    return { id: Number(r.lastInsertRowid), receipt_no: receipt };
+  });
+}
+
+// ---------- Seeding ----------
+function seed() {
+  for (const s of ['Physics', 'Chemistry', 'Mathematics', 'Biology']) {
+    run('INSERT OR IGNORE INTO subjects (name) VALUES (?)', s);
+  }
+  // Older databases: school batch descriptions now mention ICSE and Biology.
+  run("UPDATE batches SET description = replace(description, 'CBSE / State board Physics, Chemistry & Maths', 'CBSE / ICSE / State board Physics, Chemistry, Maths & Biology') WHERE program = 'school'");
+
+  const admin = get("SELECT id FROM users WHERE role='admin' LIMIT 1");
+  if (!admin) {
+    const username = process.env.ADMIN_USERNAME || 'admin';
+    const password = process.env.ADMIN_PASSWORD || 'OmAdmin@123';
+    run(
+      "INSERT INTO users (name, username, password_hash, role) VALUES (?,?,?, 'admin')",
+      'Administrator', username, bcrypt.hashSync(password, 10)
+    );
+    console.log(`Created admin account "${username}" (password from ADMIN_PASSWORD / README).`);
+  }
+
+  if (!isNew || process.env.SEED_DEMO === 'false') return;
+
+  const session = '2026-27';
+  const batchDefs = [];
+  for (let c = 6; c <= 12; c++) batchDefs.push([`Class ${c} - School`, 'school', c, 1500, `CBSE / ICSE / State board Physics, Chemistry, Maths & Biology for Class ${c}.`]);
+  batchDefs.push(['Class 9 - Foundation', 'foundation', 9, 45000, 'IIT-JEE / Olympiad foundation for Class 9.']);
+  batchDefs.push(['Class 10 - Foundation', 'foundation', 10, 45000, 'IIT-JEE / Olympiad foundation for Class 10.']);
+  batchDefs.push(['Class 11 - IIT JEE', 'jee', 11, 80000, 'School + IIT-JEE Main & Advanced preparation, first year.']);
+  batchDefs.push(['Class 12 - IIT JEE', 'jee', 12, 85000, 'IIT-JEE Main & Advanced preparation, second year.']);
+  batchDefs.push(['Class 11 - NEET', 'neet', 11, 70000, 'NEET (UG) preparation with Physics, Chemistry & Biology, first year.']);
+  batchDefs.push(['Class 12 - NEET', 'neet', 12, 70000, 'NEET (UG) preparation with Physics, Chemistry & Biology, second year.']);
+  const batchIds = {};
+  for (const [name, program, cls, fee, desc] of batchDefs) {
+    const r = run('INSERT INTO batches (name, program, class_level, session, annual_fee, fee_period, description) VALUES (?,?,?,?,?,?,?)', name, program, cls, session, fee, program === 'school' ? 'monthly' : 'yearly', desc);
+    batchIds[name] = Number(r.lastInsertRowid);
+  }
+  const subj = Object.fromEntries(all('SELECT id, name FROM subjects').map((s) => [s.name, s.id]));
+
+  const syllabi = {
+    'Class 11 - IIT JEE': {
+      Physics: ['Units & Measurements', 'Kinematics', 'Laws of Motion', 'Work, Energy & Power', 'Rotational Motion', 'Gravitation', 'Properties of Solids & Liquids', 'Thermodynamics', 'Kinetic Theory of Gases', 'Oscillations & Waves'],
+      Chemistry: ['Some Basic Concepts of Chemistry', 'Atomic Structure', 'Classification of Elements & Periodicity', 'Chemical Bonding', 'Thermodynamics', 'Equilibrium', 'Redox Reactions', 'p-Block Elements (13 & 14)', 'Organic Chemistry: Basic Principles', 'Hydrocarbons'],
+      Mathematics: ['Sets, Relations & Functions', 'Trigonometric Functions', 'Complex Numbers', 'Quadratic Equations', 'Sequences & Series', 'Permutations & Combinations', 'Binomial Theorem', 'Straight Lines', 'Conic Sections', 'Limits & Derivatives', 'Statistics & Probability'],
+    },
+    'Class 11 - NEET': {
+      Physics: ['Units & Measurements', 'Kinematics', 'Laws of Motion', 'Work, Energy & Power', 'Rotational Motion', 'Gravitation', 'Thermodynamics', 'Oscillations & Waves'],
+      Chemistry: ['Some Basic Concepts of Chemistry', 'Atomic Structure', 'Chemical Bonding', 'Thermodynamics', 'Equilibrium', 'Organic Chemistry: Basic Principles', 'Hydrocarbons'],
+      Biology: ['The Living World', 'Biological Classification', 'Plant Kingdom', 'Animal Kingdom', 'Morphology of Flowering Plants', 'Cell: The Unit of Life', 'Biomolecules', 'Cell Cycle & Cell Division', 'Photosynthesis in Higher Plants', 'Respiration in Plants', 'Body Fluids & Circulation', 'Neural Control & Coordination'],
+    },
+    'Class 10 - School': {
+      Physics: ['Light: Reflection & Refraction', 'Human Eye & Colourful World', 'Electricity', 'Magnetic Effects of Current'],
+      Chemistry: ['Chemical Reactions & Equations', 'Acids, Bases & Salts', 'Metals & Non-metals', 'Carbon & its Compounds'],
+      Mathematics: ['Real Numbers', 'Polynomials', 'Pair of Linear Equations', 'Quadratic Equations', 'Arithmetic Progressions', 'Triangles', 'Coordinate Geometry', 'Trigonometry', 'Circles', 'Surface Areas & Volumes', 'Statistics & Probability'],
+      Biology: ['Life Processes', 'Control & Coordination', 'How do Organisms Reproduce', 'Heredity & Evolution', 'Our Environment'],
+    },
+    'Class 9 - Foundation': {
+      Physics: ['Motion', 'Force & Laws of Motion', 'Gravitation', 'Work & Energy', 'Sound'],
+      Chemistry: ['Matter in Our Surroundings', 'Is Matter Around Us Pure', 'Atoms & Molecules', 'Structure of the Atom'],
+      Mathematics: ['Number Systems', 'Polynomials', 'Coordinate Geometry', 'Linear Equations in Two Variables', 'Lines & Angles', 'Triangles', 'Quadrilaterals', 'Circles', 'Heron\'s Formula', 'Statistics'],
+    },
+  };
+  for (const [batchName, bySubject] of Object.entries(syllabi)) {
+    for (const [sName, chapters] of Object.entries(bySubject)) {
+      chapters.forEach((ch, i) => {
+        const status = i < 2 ? 'completed' : i === 2 ? 'ongoing' : 'pending';
+        run('INSERT INTO syllabus (batch_id, subject_id, chapter, sort_order, status, completed_date) VALUES (?,?,?,?,?,?)',
+          batchIds[batchName], subj[sName], ch, i + 1, status, status === 'completed' ? '2026-11-15' : null);
+      });
+    }
+  }
+
+  const jee11 = batchIds['Class 11 - IIT JEE'];
+  const slots = [
+    [1, '16:00', '17:30', 'Physics', 'Manoj Singh'], [1, '17:45', '19:15', 'Mathematics', 'Manoj Singh'],
+    [2, '16:00', '17:30', 'Chemistry', 'Nisha Singh'], [2, '17:45', '19:15', 'Physics', 'Manoj Singh'],
+    [3, '16:00', '17:30', 'Mathematics', 'Manoj Singh'], [3, '17:45', '19:15', 'Chemistry', 'Nisha Singh'],
+    [4, '16:00', '17:30', 'Physics', 'Manoj Singh'], [4, '17:45', '19:15', 'Mathematics', 'Manoj Singh'],
+    [5, '16:00', '17:30', 'Chemistry', 'Nisha Singh'], [5, '17:45', '19:15', 'Mathematics', 'Manoj Singh'],
+    [6, '10:00', '13:00', 'Physics', 'Weekly Test'],
+  ];
+  for (const [d, s, e, sub, t] of slots) {
+    run('INSERT INTO timetable (batch_id, day, start_time, end_time, subject_id, teacher, room) VALUES (?,?,?,?,?,?,?)', jee11, d, s, e, subj[sub], t, 'Room 1');
+  }
+
+  const stu = run(
+    "INSERT INTO users (name, username, password_hash, role, phone, email) VALUES (?,?,?, 'student', ?, ?)",
+    'Demo Student', '26JL0001', bcrypt.hashSync('Student@123', 10), '9000000000', 'student1@example.com'
+  );
+  const sid = Number(stu.lastInsertRowid);
+  run('INSERT INTO students (user_id, batch_id, roll_no, parent_name, parent_phone, joined_on) VALUES (?,?,?,?,?,?)', sid, jee11, 'JEE11-001', 'Demo Parent', '9000000001', '2026-04-01');
+  run('INSERT INTO fees (student_id, title, amount, due_date, status) VALUES (?,?,?,?,?)', sid, 'Installment 1 (Apr)', 40000, '2026-04-10', 'paid');
+  run('INSERT INTO payments (fee_id, student_id, amount, method, txn_id, receipt_no) VALUES (1, ?, 40000, ?, ?, ?)', sid, 'cash', null, 'OM2026-00001');
+  run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', sid, 'Installment 2 (Aug)', 40000, '2026-08-10');
+  run('INSERT INTO fees (student_id, title, amount, due_date) VALUES (?,?,?,?)', sid, 'Installment 3 (Dec)', 40000, '2026-12-10');
+
+  run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)', 'Welcome to Om Classes!', 'The new session has started. Check your timetable and syllabus on the portal.', null);
+  run('INSERT INTO announcements (title, body, batch_id) VALUES (?,?,?)', 'Weekly test on Saturday', 'Syllabus: Kinematics and Laws of Motion. Reporting time 9:45 AM.', jee11);
+
+  const t = run('INSERT INTO tests (batch_id, subject_id, name, date, max_marks) VALUES (?,?,?,?,?)', jee11, subj.Physics, 'Physics Unit Test 1', '2026-11-20', 100);
+  run('INSERT INTO results (test_id, student_id, marks, remarks) VALUES (?,?,?,?)', Number(t.lastInsertRowid), sid, 78, 'Good work');
+
+  const today = new Date();
+  for (let i = 1; i <= 10; i++) {
+    const d = new Date(today); d.setDate(d.getDate() - i);
+    if (d.getDay() === 0) continue;
+    run('INSERT OR IGNORE INTO attendance (student_id, batch_id, date, status) VALUES (?,?,?,?)', sid, jee11, d.toISOString().slice(0, 10), i === 4 ? 'A' : 'P');
+  }
+  console.log('Seeded demo data (demo student: 26JL0001).');
+}
+seed();
+
+module.exports = { db, run, get, all, tx, recordPayment, generateUsername, LEVEL_CODES, createEnrollmentFees };
