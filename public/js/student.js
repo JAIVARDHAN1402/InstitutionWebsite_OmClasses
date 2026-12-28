@@ -5,15 +5,29 @@ function ring(p, label) {
 }
 
 // =============== Dashboard ===============
+function initials(name) { return String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase(); }
+function greeting() { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
+
 async function renderDashboard(view) {
   const d = await api('/student/dashboard');
   const m = d.me;
   const classPct = pct(d.syllabus.classDone, d.syllabus.total);
   const myPct = pct(d.syllabus.myDone, d.syllabus.total);
   view.innerHTML = `
-    <div class="panel" style="background:linear-gradient(120deg,rgba(225,29,46,.22),var(--surface) 60%)">
-      <h2 style="margin:0">Welcome, ${esc(m.name.split(' ')[0])} 👋</h2>
-      <p class="muted" style="margin:.3rem 0 0">${m.batch_name ? `${esc(m.batch_name)} · <span class="tag ${m.program}">${PROGRAMS[m.program]}</span> · Roll ${esc(m.roll_no) || '—'}` : 'You are not assigned to a batch yet. Please contact the office.'}</p>
+    <div class="welcome">
+      <div class="welcome-avatar">${esc(initials(m.name))}</div>
+      <div class="welcome-text">
+        <div class="welcome-greet">${greeting()}</div>
+        <h2>${esc(m.name)}</h2>
+        ${m.batch_name ? `<div class="welcome-chips">
+          <span class="chip prog ${m.program}">${PROGRAMS[m.program]}</span>
+          ${m.class_level ? `<span class="chip">Class ${esc(m.class_level)}</span>` : ''}
+          ${m.session ? `<span class="chip">Session ${esc(m.session)}</span>` : ''}
+          <span class="chip">ID ${esc(m.username)}</span>
+          ${m.roll_no ? `<span class="chip">Roll ${esc(m.roll_no)}</span>` : ''}
+        </div>` : '<p class="muted" style="margin:.4rem 0 0">You are not assigned to a class yet. Please contact the office.</p>'}
+      </div>
+      <div class="welcome-date"><span>${new Date().toLocaleDateString('en-IN', { weekday: 'long' })}</span><b>${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</b></div>
     </div>
     <div class="stats">
       <div class="stat-card"><div class="label">Class syllabus done</div><div class="value">${classPct}%</div><div class="sub">${d.syllabus.classDone} of ${d.syllabus.total} chapters</div></div>
