@@ -211,6 +211,7 @@ async function renderFees(view) {
       <div class="stat-card"><div class="label">Due</div><div class="value red">${rupees(due.reduce((a, f) => a + f.amount, 0))}</div></div></div>
     ${!d.razorpay && !d.demo ? '<div class="alert info">Online payment is not available right now. Please pay at the office.</div>' : ''}
     ${d.demo ? '<div class="alert info">Payments are in demo mode: no real money will be charged.</div>' : ''}
+    ${d.razorpay && d.testMode ? '<div class="alert info">Online payments are in <b>test mode</b>: no real money is charged.</div>' : ''}
     <div class="panel"><div class="panel-head"><h3>Fee schedule</h3></div><div class="table-wrap"><table>
       <thead><tr><th>Fee</th><th>Amount</th><th>Due date</th><th>Status</th><th></th></tr></thead><tbody>
       ${d.fees.map((f) => {

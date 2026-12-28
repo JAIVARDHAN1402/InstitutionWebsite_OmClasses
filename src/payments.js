@@ -20,6 +20,16 @@ async function createOrder(amountRupees, receipt) {
   return res.json();
 }
 
+// Asks Razorpay for the captured payment of an order (used when the browser closed before confirming).
+async function capturedPayment(orderId) {
+  const res = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}/payments`, {
+    headers: { Authorization: 'Basic ' + Buffer.from(`${KEY_ID}:${KEY_SECRET}`).toString('base64') },
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  return (data.items || []).find((p) => p.status === 'captured') || null;
+}
+
 function verifySignature(orderId, paymentId, signature) {
   if (!orderId || !paymentId || !signature) return false;
   const expected = crypto.createHmac('sha256', KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex');
@@ -28,4 +38,6 @@ function verifySignature(orderId, paymentId, signature) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-module.exports = { razorpayEnabled, demoEnabled, KEY_ID, createOrder, verifySignature };
+const testMode = KEY_ID.startsWith('rzp_test_');
+
+module.exports = { razorpayEnabled, demoEnabled, testMode, KEY_ID, createOrder, capturedPayment, verifySignature };

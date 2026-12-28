@@ -313,12 +313,14 @@ async function createEnrollmentFees(studentId, plan, startDate) {
 
 async function recordPayment({ feeId, studentId, amount, method, txnId, note }) {
   return tx(async () => {
+    // Only a fee that is still due can be marked paid, so the same fee is never paid twice.
+    const u = await run("UPDATE fees SET status='paid' WHERE id=? AND status='due'", feeId);
+    if (!u.changes) return null;
     const receipt = await nextReceiptNo();
     const r = await run(
       'INSERT INTO payments (fee_id, student_id, amount, method, txn_id, receipt_no, note) VALUES (?,?,?,?,?,?,?)',
       feeId, studentId, amount, method, txnId, receipt, note
     );
-    await run("UPDATE fees SET status='paid' WHERE id=?", feeId);
     return { id: r.lastInsertRowid, receipt_no: receipt };
   });
 }

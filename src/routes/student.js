@@ -103,13 +103,32 @@ router.get('/results', async (req, res) => {
                 WHERE r.student_id=? AND r.marks IS NOT NULL ORDER BY t.date DESC`, req.user.id));
 });
 
+// Finishes payments whose window closed before the site was told: Razorpay is asked directly.
+async function settleOpenOrders(studentId) {
+  if (!payments.razorpayEnabled) return;
+  const open = await all('SELECT * FROM payment_orders WHERE student_id=? ORDER BY created_at DESC LIMIT 5', studentId);
+  for (const o of open) {
+    try {
+      const p = await payments.capturedPayment(o.order_id);
+      if (p && Math.round(p.amount) === Math.round(o.amount * 100)) {
+        await recordPayment({ feeId: o.fee_id, studentId, amount: o.amount, method: 'razorpay', txnId: p.id });
+        await run('DELETE FROM payment_orders WHERE order_id=?', o.order_id);
+      } else if (!p && Date.parse(o.created_at.replace(' ', 'T') + 'Z') < Date.now() - 3 * 864e5) {
+        await run('DELETE FROM payment_orders WHERE order_id=?', o.order_id);
+      }
+    } catch { /* try again next time */ }
+  }
+}
+
 router.get('/fees', async (req, res) => {
+  await settleOpenOrders(req.user.id);
   res.json({
     fees: await all(`SELECT f.*, (SELECT receipt_no FROM payments p WHERE p.fee_id=f.id ORDER BY id DESC LIMIT 1) receipt_no
                FROM fees f WHERE student_id=? ORDER BY f.due_date IS NULL, f.due_date`, req.user.id),
     payments: await all('SELECT p.*, f.title fee_title FROM payments p LEFT JOIN fees f ON f.id=p.fee_id WHERE p.student_id=? ORDER BY p.paid_at DESC', req.user.id),
     razorpay: payments.razorpayEnabled,
     demo: payments.demoEnabled,
+    testMode: payments.testMode,
   });
 });
 
@@ -150,6 +169,7 @@ router.post('/fees/:id/verify', async (req, res) => {
   }
   const r = await recordPayment({ feeId: fee.id, studentId: req.user.id, amount: fee.amount, method: 'razorpay', txnId: razorpay_payment_id });
   await run('DELETE FROM payment_orders WHERE order_id=?', razorpay_order_id);
+  if (!r) return res.status(409).json({ error: 'This fee is already paid.' });
   res.json(r);
 });
 
@@ -159,6 +179,7 @@ router.post('/fees/:id/demo-pay', async (req, res) => {
   const fee = await dueFee(req);
   if (!fee) return res.status(404).json({ error: 'This fee is not due.' });
   const r = await recordPayment({ feeId: fee.id, studentId: req.user.id, amount: fee.amount, method: 'demo', txnId: 'DEMO-' + Date.now(), note: 'Simulated payment (demo mode)' });
+  if (!r) return res.status(409).json({ error: 'This fee is already paid.' });
   res.json(r);
 });
 

@@ -336,6 +336,7 @@ router.post('/fees/:id/record-payment', async (req, res) => {
   if (fee.status !== 'due') return bad(res, 'This fee is not due.');
   const method = ['cash', 'upi', 'cheque', 'bank', 'card'].includes(req.body.method) ? req.body.method : 'cash';
   const r = await recordPayment({ feeId: fee.id, studentId: fee.student_id, amount: fee.amount, method, txnId: req.body.txn_id, note: req.body.note });
+  if (!r) return res.status(409).json({ error: 'This fee is already paid.' });
   res.json(r);
 });
 router.get('/payments', async (req, res) => {
